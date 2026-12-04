@@ -1,3 +1,4 @@
+import { readPermissionList, type PermissionListReport } from '../config/permission-list';
 import { voiceView } from '../voice/view';
 import type { VoiceAction, VoiceView } from '../voice/types';
 import { readFile, rm } from 'node:fs/promises';
@@ -144,6 +145,7 @@ export interface AdminService {
    * 拿不到扫码人的 open_id 时拒绝落盘，避免产生无人可管理的机器人配置。
    */
   registerBotByQr(opts: {
+    defaultProjectBackend?: string;
     signal: AbortSignal;
     onQr: (info: RegistrationQr) => void;
     onStatus?: (info: RegistrationStatus) => void;
@@ -342,7 +344,7 @@ export interface AdminSetupStatus {
    * ④ 必需 scope 中尚未授权的（undefined = 没查成；空 = 已齐全）+ 一键授权深链。
    * grantUrl 始终给（预选全部 scope，缺啥点一次补齐）。
    */
-  scopes: { missingRequired?: string[]; grantUrl: string };
+  scopes: { missingRequired?: string[]; grantUrl: string; imported?: PermissionListReport };
   /** 开发者后台「事件与回调」配置页深链（事件订阅没写 API，只能引导手动配 + 发版本）。 */
   eventConfigUrl: string;
 }
@@ -456,6 +458,13 @@ export interface AdminServiceDeps {
   /** 卸载执行器（rm 用户私装目录里的包 + 清 package.json 条目）。daemon 进程注入
    * {@link uninstallBackendDep}；只读预览不注入 → uninstallBackend 抛 NotWiredYetError。 */
   uninstallBackend?: (pkg: string) => Promise<boolean>;
+  /**
+   * 扫码注册成功后的回调（可选）。注册完写盘后立即调用，让调用方做进程级热更新：
+   * - 单 bot 模式：重启当前进程，加载新 config（新 bot 立即可用）
+   * - supervisor 模式：将新 bot 加入活跃集并派生子进程
+   * 不注入 = 不执行额外操作（用户需手动重启 daemon 后新 bot 才生效）。
+   */
+  postRegister?: () => void;
 }
 
 /**
@@ -659,7 +668,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       };
 
       // ② 长连接：真实状态优先（daemon 内），否则锁文件探测——绝不抛错。
-      const run = await runState(botId);
+      const [run, imported] = await Promise.all([runState(botId), readPermissionList()]);
 
       // 配置缺失（注册一半 / 损坏）→ 探活、事件、scope 都没法查，统一降级。
       let cfg;
@@ -674,7 +683,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
           credentials: { ok: false, reason: '配置缺失（该机器人尚未完成注册或文件损坏）' },
           connection: { running: run.running, connection: run.connection },
           event: { state: 'unchecked', reason: '配置缺失，无法诊断事件订阅' },
-          scopes: { grantUrl: buildScopeGrantUrl(botId, tenant) },
+          scopes: { imported, grantUrl: buildScopeGrantUrl(botId, tenant) },
         };
       }
 
@@ -688,7 +697,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
           credentials: { ok: false, reason: err instanceof Error ? err.message : String(err) },
           connection: { running: run.running, connection: run.connection },
           event: { state: 'unchecked', reason: '密钥不可解析' },
-          scopes: { grantUrl: buildScopeGrantUrl(botId, tenant) },
+          scopes: { imported, grantUrl: buildScopeGrantUrl(botId, tenant) },
         };
       }
 
@@ -711,6 +720,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
         connection: { running: run.running, connection: run.connection },
         event,
         scopes: {
+          imported,
           missingRequired: validation.ok ? validation.missingScopes : undefined,
           grantUrl: buildScopeGrantUrl(app.id, app.tenant),
         },
@@ -740,6 +750,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       //    明文 client_secret 只此一次喂进去，绝不回显——done payload 永不含它。
       const r = await registerBotFromCredentials({
         appId: creds.clientId,
+        defaultProjectBackend: opts.defaultProjectBackend,
         appSecret: creds.clientSecret,
         tenant: creds.tenant,
         ownerOpenId,
@@ -751,6 +762,9 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
           r.code === 'credential_rejected' ? 'credential_rejected' : r.code === 'persist_failed' ? 'persist_failed' : 'unknown';
         return { ok: false, code, reason: r.reason };
       }
+      // 注册成功：通知调用方做进程级热更新（单 bot 模式重启进程 / supervisor 模式派生子进程），
+      // 让新 bot 立即可用，无需手动重启 daemon。
+      deps.postRegister?.();
       return {
         ok: true,
         appId: r.appId,

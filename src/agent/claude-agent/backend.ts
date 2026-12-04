@@ -13,7 +13,6 @@ import type {
   BackendProbe,
   GenerateSessionTitleOptions,
   ModelInfo,
-  PermissionMode,
   ReasoningEffort,
   ResumeThreadOptions,
   StartThreadOptions,
@@ -22,7 +21,7 @@ import type {
 } from '../types';
 import { BRIDGE_DEVELOPER_INSTRUCTIONS } from '../bridge-instructions';
 import { isBackendDepInstalled, installedBackendVersion, loadBackendDep } from '../backend-loader';
-import { permissionOptions } from './permission';
+import { assertClaudePlatformMode, claudeSupportedModes, permissionOptions } from './permission';
 import { foldSessionMessages, mapSessionSummary } from './history';
 import { ClaudeAgentThread } from './thread';
 
@@ -210,7 +209,7 @@ export class ClaudeAgentBackend implements AgentBackend {
   // three tiers are offered; qa/write fail-closed at runtime if the sandbox can't
   // start (permission.ts sets sandbox.failIfUnavailable). See the security delta
   // documented in permission.ts / CLAUDE_AGENT_PROGRESS.md.
-  readonly supportedModes: readonly PermissionMode[] = ['qa', 'write', 'full'];
+  readonly supportedModes = claudeSupportedModes;
 
   async isAvailable(): Promise<boolean> {
     return (await this.doctor()).ok;
@@ -351,6 +350,7 @@ export class ClaudeAgentBackend implements AgentBackend {
   }
 
   async startThread(opts: StartThreadOptions): Promise<AgentThread> {
+    assertClaudePlatformMode(opts.mode);
     const sdk = await this.sdkLoader();
     return new ClaudeAgentThread({
       sessionId: randomUUID(),
@@ -367,7 +367,12 @@ export class ClaudeAgentBackend implements AgentBackend {
   }
 
   async resumeThread(opts: ResumeThreadOptions): Promise<AgentThread> {
+    assertClaudePlatformMode(opts.mode);
     const sdk = await this.sdkLoader();
+    // The SDK validates resume lazily on the first prompt. Check its session
+    // store now so the Bridge can recreate a missing session before sending.
+    const session = await sdk.getSessionInfo(opts.sessionId, { dir: opts.cwd });
+    if (!session) throw new Error("Claude session not found: " + opts.sessionId);
     return new ClaudeAgentThread({
       sessionId: opts.sessionId,
       resume: true,

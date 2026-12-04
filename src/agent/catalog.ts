@@ -1,3 +1,4 @@
+import { claudeSupportedModes } from './claude-agent/permission';
 import { DEFAULT_BACKEND_ID, type PermissionMode } from './types';
 
 /**
@@ -96,6 +97,20 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     blurb: '能力最全（goal/steer/compact/resume + 真沙箱只读档）',
   },
   {
+    id: 'dsh-acp',
+    agentFamily: 'deepseek',
+    displayName: 'DeepSeek Harness',
+    access: 'acp',
+    dep: {
+      kind: 'external-cli',
+      pkg: 'dsh',
+      detectHint: '安装本地 DSH 或设置 DSH_BIN',
+      installCmd: 'npm i -g @deepseek-ai/dsh',
+    },
+    supportedModes: ['full'],
+    blurb: '使用本地 Harness 默认模型，仅支持完全访问的可信项目',
+  },
+  {
     id: 'claude-agent',
     agentFamily: 'claude',
     displayName: 'Claude',
@@ -111,8 +126,10 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
       installCmd: '随桥已内置（如缺失：npm i @anthropic-ai/claude-agent-sdk）',
     },
     // 必须与 ClaudeAgentBackend.supportedModes 完全一致（单测强制）。
-    supportedModes: ['qa', 'write', 'full'],
-    blurb: 'Claude Code（SDK 内置，复用本机登录；qa/write 走 OS 沙箱，能力较 Codex 精简）',
+    supportedModes: claudeSupportedModes,
+    blurb: process.platform === 'win32'
+      ? 'Claude Code（原生 Windows 仅支持完全访问，复用本机登录）'
+      : 'Claude Code（复用本机登录，只读和项目内读写使用 OS 沙箱）',
   },
 ];
 

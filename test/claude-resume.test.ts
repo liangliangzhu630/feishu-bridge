@@ -25,6 +25,12 @@ describe('claude-agent /resume 历史发现（文件系统读，无网络）', (
     for (let i = 1; i < list.length; i++) expect(list[i - 1]!.updatedAt).toBeGreaterThanOrEqual(list[i]!.updatedAt);
   });
 
+  it('rejects a missing session before starting a Claude query', async () => {
+    await expect(be.resumeThread({
+      cwd: process.cwd(), sessionId: '00000000-0000-0000-0000-000000000000', mode: 'full',
+    })).rejects.toThrow('Claude session not found');
+  });
+
   it('readHistory 对不存在的会话返回空、不抛错', async () => {
     const h = await be.readHistory(process.cwd(), '00000000-0000-0000-0000-000000000000');
     expect(h).toEqual({ turns: [], totalTurns: 0 });

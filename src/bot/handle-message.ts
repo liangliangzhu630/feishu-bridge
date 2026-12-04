@@ -1,3 +1,4 @@
+import { assertClaudePlatformMode } from '../agent/claude-agent/permission';
 import { registerVoiceConsole } from './voice-console';
 import { createVoiceService } from '../voice/service';
 import { ingestVoice, createIntakeQueue, type IngestedContext } from '../voice/inbound';
@@ -378,14 +379,19 @@ export function pickDefault(
  * {@link assertBackendUsable} 友好拦截，等价于「置灰 + 提示」）。新建默认档 'full'、绑定
  * 外部群默认档 'qa'，按 supportedModes 过滤（claude 仅 full，qa 下自然只剩 codex）。
  */
-function backendOptionsFor(mode: PermissionMode): SelectOption[] {
+function backendOptionsFor(mode: PermissionMode, preferred?: string): SelectOption[] {
   const opts: SelectOption[] = visibleCatalog()
     .filter((e) => !e.supportedModes || e.supportedModes.includes(mode))
     .map((e) => {
       const installed = e.id === DEFAULT_BACKEND_ID || isBackendEntryInstalled(e);
+      if (e.id === 'dsh-acp') {
+        return { label: installed ? 'DeepSeek Harness（完全访问）' : 'DeepSeek Harness（请检查本机 dsh 或 DSH_BIN）', value: e.id };
+      }
       return { label: installed ? e.displayName : `${e.displayName}（未下载·去控制台下载）`, value: e.id };
     });
   // 只剩默认 codex（无真实选择）时不渲染后端区，卡片回到「无后端概念」形态。
+  const index = opts.findIndex(option => option.value === preferred);
+  if (index > 0) opts.unshift(...opts.splice(index, 1));
   return opts.length > 1 ? opts : [];
 }
 
@@ -906,8 +912,59 @@ export function createOrchestrator(
     };
   }
 
+  const dmBindings = new Map<string, Promise<Project>>();
+
+  async function handleDmWork(msg: NormalizedMessage): Promise<void> {
+    const text = msg.content.trim();
+    if (!isAdmin(cfg, msg.senderId) || text === '菜单' || text.toLowerCase() === 'menu' || parseCommand(text)) {
+      await handleDmConsole(channel, cfg, msg);
+      return;
+    }
+    if (!text) return;
+
+    try {
+      let binding = dmBindings.get(msg.chatId);
+      if (!binding) {
+        const backend = cfg.preferences?.defaultProjectBackend;
+        binding = getProjectByChatId(msg.chatId).then(project => {
+          if (project) return project;
+          return joinExistingGroup(channel, {
+            name: `私聊-${msg.chatId}`,
+            chatId: msg.chatId,
+            addedBy: msg.senderId,
+            projectsRootDir: cfg.preferences?.projectsRootDir,
+            kind: 'single',
+            backend,
+            mode: cfg.preferences?.newProjectDefaults?.mode ?? (backend === 'claude-agent' ? 'full' : bindModeFor(backend)),
+            network: cfg.preferences?.newProjectDefaults?.network,
+            skipOnboarding: true,
+          });
+        }).finally(() => dmBindings.delete(msg.chatId));
+        dmBindings.set(msg.chatId, binding);
+      }
+      const project = await binding;
+      const perm = turnSession(msg.chatId, project, msg.senderId);
+      if (project.backend === 'claude-agent') assertClaudePlatformMode(perm.mode);
+      const goal = parseGoalTrigger(text);
+      if (goal) {
+        if (!goalCapable(project)) return denyGoal(msg, false);
+        startReservedRun(msg, goal, perm.sessionKey, true, project, perm, undefined, undefined, undefined, true);
+        return;
+      }
+      await handleTurn(msg, text, perm.sessionKey, true, project, perm);
+    } catch (error) {
+      log.fail('intake', error, { phase: 'dm-work' });
+      await channel.send(msg.chatId, { markdown: runFailureMessage(error, 0) }, { replyTo: msg.messageId })
+        .catch(err => log.fail('card', err, { phase: 'dm-error-reply' }));
+    }
+  }
+
   // ── inbound messages ──────────────────────────────────────────────
   const onMessage = async (msg: NormalizedMessage): Promise<void> => {
+    if (!msg.messageId || !msg.chatId || !msg.senderId) {
+      log.warn('intake', 'reject', { reason: 'missing-message-identity' });
+      return;
+    }
     if (seenInbound.seen(msg.messageId)) {
       log.info('intake', 'reject', { reason: 'duplicate', msgId: msg.messageId });
       return;
@@ -916,7 +973,6 @@ export function createOrchestrator(
       chatType: msg.chatType,
       mentionedBot: msg.mentionedBot,
       threadId: msg.threadId ?? null,
-      preview: msg.content.slice(0, 40),
     });
 
     if (msg.chatType === 'p2p') {
@@ -930,11 +986,12 @@ export function createOrchestrator(
       })) {
         return;
       }
-      await handleDmConsole(channel, cfg, msg);
+      // 私聊发消息直接干活，不再只弹管理菜单
+      if (isChatAllowed(cfg, msg.chatId)) await handleDmWork(msg);
       return;
     }
 
-    const project = await getProjectByChatId(msg.chatId);
+    let project = await getProjectByChatId(msg.chatId);
     // @门：没 @ 时只在「项目群 + 免@ 适用」才响应。免@默认开,但 multi 仅话题内、
     // single 整群;非项目群一律不响应非 @ 消息。
     if (!msg.mentionedBot && !(project && shouldRespondWithoutMention(project, msg))) return;
@@ -943,21 +1000,34 @@ export function createOrchestrator(
       return;
     }
 
-    // The bot is in a group not bound to any project (e.g. it was just added and
-    // the admin hasn't finished binding in DM yet). Don't run codex in the
-    // fallback cwd for an unbound group — only nudge toward binding when @ed.
-    if (!project) {
-      log.info('intake', 'unbound-group', { chatId: msg.chatId.slice(-6), atBot: msg.mentionedBot });
-      if (msg.mentionedBot) {
-        await channel
-          .send(
-            msg.chatId,
-            { markdown: '本群还没绑定为项目。请**把我拉进群的管理员**在与我的私聊里完成绑定后再 @我。' },
-            { replyTo: msg.messageId },
-          )
-          .catch(() => undefined);
+    // 新群自动绑定项目：拉进群后 @我 直接干活，无需手动绑定
+    if (!project && msg.mentionedBot) {
+      const backend = cfg.preferences?.defaultProjectBackend;
+      if (!isAdmin(cfg, msg.senderId) || bindModeFor(backend) === 'full') {
+        await channel.send(msg.chatId, { markdown: '请管理员先在私聊中绑定此群并选择项目权限。' }, { replyTo: msg.messageId })
+          .catch(err => log.fail('card', err, { phase: 'group-bind-reply' }));
+        return;
       }
-      return;
+      log.info('intake', 'auto-bind-group', { chatId: msg.chatId.slice(-6) });
+      try {
+        const groupName = `群-${msg.chatId}`;
+        project = await joinExistingGroup(channel, {
+          name: groupName,
+          chatId: msg.chatId,
+          addedBy: msg.senderId,
+          projectsRootDir: cfg.preferences?.projectsRootDir,
+          kind: 'multi',
+          backend: cfg.preferences?.defaultProjectBackend,
+          mode: bindModeFor(cfg.preferences?.defaultProjectBackend),
+        });
+        log.info('intake', 'auto-bind-done', { name: project.name });
+      } catch (err) {
+        log.warn('intake', 'auto-bind-failed', { chatId: msg.chatId.slice(-6), error: err instanceof Error ? err.message : String(err) });
+        await channel
+          .send(msg.chatId, { markdown: '自动绑定失败，请私聊我完成绑定。' }, { replyTo: msg.messageId })
+          .catch(() => undefined);
+        return;
+      }
     }
 
     // 多维表格「发送消息卡片」等 card 2.0 交互卡片：推送事件 / 旧版 content 只给降级
@@ -1182,9 +1252,7 @@ export function createOrchestrator(
       return;
     }
     if (!project) {
-      await channel
-        .send(msg.chatId, { markdown: '本群未绑定项目，请先在私聊里新建项目。' }, { replyTo: msg.messageId })
-        .catch(() => undefined);
+      // 新项目群自动创建，不需要手动绑定
       return;
     }
     await withTrace({ chatId: msg.chatId, msgId: msg.messageId }, async () => {
@@ -2879,16 +2947,16 @@ export function createOrchestrator(
       if (dmAdmin(evt.operator?.openId)) freshMenu(evt);
     })
     .on(DM.newProject, ({ evt }) => {
-      if (dmAdmin(evt.operator?.openId)) patch(evt, buildNewProjectFormCard({ backends: backendOptionsFor('full') }));
+      if (dmAdmin(evt.operator?.openId)) patch(evt, buildNewProjectFormCard({ backends: backendOptionsFor('full', cfg.preferences?.defaultProjectBackend) }));
     })
     .on(DM.newProjectSubmit, ({ evt, formValue, value }) => {
       const op = evt.operator?.openId;
       if (!dmAdmin(op)) return;
       const name = String((formValue?.name as string) ?? '').trim();
       const cwdIn = String((formValue?.cwd as string) ?? '').trim();
-      const backend = safeBackendId(formValue);
+      const backend = safeBackendId(formValue) ?? cfg.preferences?.defaultProjectBackend;
       const kind: 'multi' | 'single' = value.kind === 'single' ? 'single' : 'multi';
-      const backends = backendOptionsFor('full');
+      const backends = backendOptionsFor('full', cfg.preferences?.defaultProjectBackend);
       // A submitted form locks its card_id (its buttons — retry/返回 on an error
       // re-render — stop firing, and an in-place update no-ops). So the result
       // goes to a *fresh* card; the submitted form stays above as a 留痕. Detach
@@ -2906,6 +2974,7 @@ export function createOrchestrator(
               projectsRootDir: cfg.preferences?.projectsRootDir,
               kind,
               backend,
+              ...cfg.preferences?.newProjectDefaults,
             });
             log.info('console', 'new-project', { name: p.name, blank: p.blank, backend: p.backend });
             result = buildNewProjectDoneCard(p);
@@ -2924,11 +2993,11 @@ export function createOrchestrator(
       const name = String((formValue?.name as string) ?? '').trim();
       const cwdIn = String((formValue?.cwd as string) ?? '').trim();
       const chatId = typeof value.chatId === 'string' ? value.chatId : '';
-      const backend = safeBackendId(formValue);
+      const backend = safeBackendId(formValue) ?? cfg.preferences?.defaultProjectBackend;
       const kind: 'multi' | 'single' = value.kind === 'single' ? 'single' : 'multi';
       // 列「全后端」（full 档过滤面 = 已下载的都列，含 claude 系）。默认仍是 codex（列表
       // 首项），绑定后按所选后端定档：codex→qa（外部群安全默认）、claude→full（见 bindModeFor）。
-      const backends = backendOptionsFor('full');
+      const backends = backendOptionsFor('full', cfg.preferences?.defaultProjectBackend);
       // Same fresh-card pattern as DM.newProjectSubmit: a submitted form locks
       // its card_id, so the result goes to a new card while the form stays above
       // as a 留痕. Detached so the click acks immediately (join is slow).
@@ -5390,7 +5459,7 @@ export function createOrchestrator(
       await sendManagedCard(
         channel,
         op,
-        buildJoinGroupFormCard({ chatId: evt.chatId, name, backends: backendOptionsFor('full') }),
+        buildJoinGroupFormCard({ chatId: evt.chatId, name, backends: backendOptionsFor('full', cfg.preferences?.defaultProjectBackend) }),
         undefined,
         false,
         'open_id',
@@ -5541,7 +5610,7 @@ export function createOrchestrator(
     try {
       switch (evt.eventKey) {
         case DM.newProject:
-          await sendDm(buildNewProjectFormCard({ backends: backendOptionsFor('full') }));
+          await sendDm(buildNewProjectFormCard({ backends: backendOptionsFor('full', cfg.preferences?.defaultProjectBackend) }));
           break;
         case DM.projects:
           await sendDm(await renderProjectList());

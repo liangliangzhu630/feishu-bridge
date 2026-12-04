@@ -168,6 +168,8 @@ export async function runSupervisor(bots: BotEntry[]): Promise<void> {
         };
       },
       daemonStartedAt: supervisorStartedAt,
+      // 扫码注册成功后重启：supervisor + 所有子进程重启，加载新 bot 配置。
+      postRegister: () => spawnDaemonControl('restart'),
       // 重启 / 升级 / 停止走 detached helper：supervisor 被 service stop 杀掉后由 helper
       // 续命/收尾。stopDaemon **必须**在此注入——漏了它，多 bot（supervisor）下 Web 点
       // 「停止」会抛 NotWiredYetError（501，文案误导成「只读预览」），用户根本停不掉。

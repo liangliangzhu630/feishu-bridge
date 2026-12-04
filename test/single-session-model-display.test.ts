@@ -4,6 +4,8 @@ import type { AgentEvent, AgentInput, TurnOptions } from '../src/agent/types';
 
 const fake = vi.hoisted(() => ({
   record: undefined as any,
+  getProjectByChatId: vi.fn(),
+  joinExistingGroup: vi.fn(),
   backend: { capabilities: { steer: true }, id: 'codex', listModels: vi.fn(async () => []), resumeThread: vi.fn(), startThread: vi.fn() },
   final: vi.fn(async () => true),
   createCard: vi.fn(async () => 'card'),
@@ -14,8 +16,9 @@ vi.mock('../src/core/logger', () => ({ log: fake.log, withTrace: (_ctx: unknown,
 vi.mock('../src/agent', async (original) => ({ ...await original<object>(), createBackend: () => fake.backend }));
 vi.mock('../src/project/registry', async (original) => ({
   ...await original<object>(),
-  getProjectByChatId: async () => ({ name: 'test', chatId: 'chat', cwd: '/test', kind: 'single', defaultModel: 'chosen-model', defaultEffort: 'xhigh' }),
+  getProjectByChatId: fake.getProjectByChatId,
 }));
+vi.mock('../src/project/lifecycle', async (original) => ({ ...await original<object>(), joinExistingGroup: fake.joinExistingGroup }));
 vi.mock('../src/bot/session-store', async (original) => ({
   ...await original<object>(),
   getSession: async () => fake.record,
@@ -48,7 +51,7 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
-function thread() {
+function thread(reply?: string) {
   const turns: ReturnType<typeof deferred<void>>[] = [];
   const consumed: AgentInput[] = [];
   const options: (TurnOptions | undefined)[] = [];
@@ -67,6 +70,7 @@ function thread() {
         events: (async function* (): AsyncGenerator<AgentEvent> {
           yield { type: 'turn_started', turnId: id };
           await end.promise;
+          if (reply) yield { type: 'text', itemId: id, text: reply };
           yield { type: 'done', turnId: id };
         })(),
       };
@@ -80,8 +84,8 @@ function message(text: string): NormalizedMessage {
   return { messageId: `msg-${++seq}`, chatId: 'chat', chatType: 'group', threadId: 'topic',
     content: text, senderId: 'owner', senderName: 'Owner', mentionedBot: true, createTime: Date.now(), rawContentType: 'text', resources: [], mentions: [], mentionAll: false };
 }
-function setup(showModel: 'off' | 'running' | 'always' = 'always') {
-  const cfg: AppConfig = { accounts: { app: { id: 'app', secret: 'test', tenant: 'feishu' } }, preferences: { showModel, access: { ownerOpenId: 'owner' }, completionReminder: { mode: 'manual' } } };
+function setup(showModel: 'off' | 'running' | 'always' = 'always', defaultProjectBackend?: string, newProjectDefaults?: NonNullable<AppConfig['preferences']>['newProjectDefaults']) {
+  const cfg: AppConfig = { accounts: { app: { id: 'app', secret: 'test', tenant: 'feishu' } }, preferences: { showModel, defaultProjectBackend, newProjectDefaults, access: { ownerOpenId: 'owner' }, completionReminder: { mode: 'manual' } } };
   const channel = { send: fake.send, rawClient: { im: { v1: { messageReaction: {
     create: async () => ({ data: {} }), delete: async () => ({}),
   } } } } };
@@ -91,6 +95,10 @@ function setup(showModel: 'off' | 'running' | 'always' = 'always') {
 beforeEach(() => {
   vi.clearAllMocks();
   fake.record = undefined;
+  fake.getProjectByChatId.mockReset().mockResolvedValue({
+    name: 'test', chatId: 'chat', cwd: '/test', kind: 'single', defaultModel: 'chosen-model', defaultEffort: 'xhigh',
+  });
+  fake.joinExistingGroup.mockReset();
   fake.backend.listModels.mockResolvedValue([{ id: 'chosen-model', displayName: 'Chosen', description: '', supportedEfforts: ['medium', 'xhigh'], defaultEffort: 'medium', isDefault: true, hidden: false }] as never);
   fake.backend.capabilities.steer = true;
   fake.final.mockReset().mockResolvedValue(true);
@@ -103,6 +111,58 @@ afterEach(async () => {
   await orchestrator?.shutdown();
 });
 const until = (check: () => void) => vi.waitFor(check);
+
+describe('Feishu private chat', () => {
+  it('creates an administrator’s first Claude private project in full mode', async () => {
+    const run = thread('CLAUDE_DM_OK');
+    fake.getProjectByChatId.mockResolvedValue(undefined);
+    fake.joinExistingGroup.mockImplementation(async (_channel, input) => ({...input, cwd: '/test'}));
+    fake.backend.startThread.mockResolvedValue(run.t);
+    const bot = setup('always', 'claude-agent', { mode: 'full', network: true });
+    await bot.onMessage({ ...message('请回复 OK'), chatType: 'p2p', threadId: undefined });
+    await until(() => expect(run.consumed).toHaveLength(1));
+    expect(fake.joinExistingGroup).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      backend: 'claude-agent', mode: 'full', network: true, addedBy: 'owner',
+    }));
+    expect(fake.backend.startThread).toHaveBeenCalledWith(expect.objectContaining({mode: 'full', network: true}));
+    run.turns[0]!.resolve();
+    await until(() => expect(JSON.stringify(fake.final.mock.calls)).toContain('CLAUDE_DM_OK'));
+  });
+
+  it('starts an agent turn and finalizes the reply for the original message', async () => {
+    const run = thread('PRIVATE_REPLY_OK');
+    fake.backend.startThread.mockResolvedValue(run.t);
+    const bot = setup();
+    const incoming = { ...message('请回复 OK'), chatType: 'p2p' as const, threadId: undefined, mentionedBot: false };
+    await bot.onMessage(incoming);
+    await until(() => expect(run.consumed[0]?.text).toContain('请回复 OK'));
+    expect(fake.record).toMatchObject({ chatId: incoming.chatId, threadId: incoming.chatId });
+    expect(JSON.stringify(fake.createCard.mock.calls[0])).toContain(incoming.messageId);
+    run.turns[0]!.resolve();
+    await until(() => expect(JSON.stringify(fake.final.mock.calls)).toContain('PRIVATE_REPLY_OK'));
+  });
+
+  it('recreates a missing private agent session and delivers the original prompt', async () => {
+    fake.record = { threadId:'chat', chatId:'chat', sessionId:'missing', backend:'codex',
+      cwd:'/test', summary:'', model:'chosen-model' };
+    const run = thread('RECOVERY_OK');
+    fake.backend.resumeThread.mockRejectedValue(new Error('Claude session not found'));
+    fake.backend.startThread.mockResolvedValue(run.t);
+    const bot = setup();
+    await bot.onMessage({ ...message('保留这条消息'), chatType:'p2p', threadId:undefined });
+    await until(() => expect(run.consumed[0]?.text).toContain('保留这条消息'));
+    expect(fake.record.sessionId).toBe('host');
+    run.turns[0]!.resolve();
+    await until(() => expect(JSON.stringify(fake.final.mock.calls)).toContain('RECOVERY_OK'));
+  });
+
+  it('rejects an untrusted private sender before any agent starts', async () => {
+    const bot = setup();
+    await bot.onMessage({ ...message('执行任务'), chatType: 'p2p', senderId: 'visitor', threadId: undefined });
+    expect(fake.backend.startThread).not.toHaveBeenCalled();
+    expect(fake.send).toHaveBeenCalledWith('chat', expect.objectContaining({ markdown: expect.stringContaining('仅管理员') }), expect.anything());
+  });
+});
 
 describe('single-session model display', () => {
   it.each(['always', 'running', 'off'] as const)('passes and persists new session defaults with display=%s', async (display) => {

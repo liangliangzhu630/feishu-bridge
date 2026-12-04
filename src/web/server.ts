@@ -1,3 +1,4 @@
+import { visibleCatalog } from '../agent/catalog';
 import { validateVoiceAction } from '../voice/service';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -140,6 +141,7 @@ export function createWebServer(opts: WebServerOptions): WebServer {
     // 非空来源，否则「带正确 ?token= 但残留了旧 daemon 的过期 cookie」会被旧 cookie
     // 挡死 401（daemon 重启换 token 后浏览器旧窗口的常见症状）。?token= 是用户显式
     // 带的新凭据，必须能盖过过期 cookie。
+    //
     const queryToken = url.searchParams.get('token');
     const candidates = [bearerToken(req), queryToken, cookieToken(req)].filter(
       (t): t is string => t !== null,
@@ -303,7 +305,14 @@ export function createWebServer(opts: WebServerOptions): WebServer {
     // qr → status* → done/error 全程）。EventSource 只能 GET，鉴权靠 cookie。
     // 必须排在 /^\/api\/bots\/([^/]+)$/ 的 botMatch 之前（否则 register-qr 被当 appId）。
     if (req.method === 'GET' && pathName === '/api/bots/register-qr/stream') {
-      handleRegisterQrStream(req, res);
+      // 前端用 defaultProjectBackend 参数名，兼容旧版 backend 参数
+      const backend = (url.searchParams.get('defaultProjectBackend') ?? url.searchParams.get('backend')) || undefined;
+      if (backend && !visibleCatalog().some(entry => entry.id === backend)) {
+        res.writeHead(400);
+        res.end('Unknown backend');
+        return;
+      }
+      handleRegisterQrStream(req, res, backend);
       return;
     }
 
@@ -582,7 +591,7 @@ export function createWebServer(opts: WebServerOptions): WebServer {
    * → abort 兜底（防僵尸轮询）。secret 绝不经前端：service 内 resolve 后直接进
    * keystore，done payload 只回白名单字段（appId/name/tenant/adminOpenId/botName/missingScopes）。
    */
-  function handleRegisterQrStream(req: IncomingMessage, res: ServerResponse): void {
+  function handleRegisterQrStream(req: IncomingMessage, res: ServerResponse, defaultProjectBackend?: string): void {
     // 抢占式替换：先 abort 旧会话（旧 EventSource 收到 abort 静默关闭），再开新会话。
     qrSession?.abort.abort();
     const abort = new AbortController();
@@ -622,6 +631,7 @@ export function createWebServer(opts: WebServerOptions): WebServer {
 
     void opts.service
       .registerBotByQr({
+        defaultProjectBackend,
         signal: abort.signal,
         onQr: (info) => sendEvent('qr', { qrUrl: info.url, expireIn: info.expireIn, sessionId: session.id }),
         onStatus: (info) => sendEvent('status', { status: info.status, interval: info.interval }),

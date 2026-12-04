@@ -124,6 +124,7 @@ describe('registerBotFromCredentials · 注册落盘', () => {
     const cfgRaw = readFileSync(botPaths('cli_alpha12345').configFile, 'utf8');
     expect(cfgRaw).not.toContain('super-secret-value');
     expect(cfgRaw).toContain('exec');
+    expect(JSON.parse(cfgRaw).preferences.newProjectDefaults).toEqual({ mode: 'full', network: true });
 
     // 注册表 + 唯一短名
     const reg = await loadBots();

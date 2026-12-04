@@ -1,9 +1,9 @@
 import { setSecret } from '../config/keystore';
 import { buildEncryptedAccountConfig, loadConfig, saveConfig } from '../config/store';
 import { botPaths } from '../config/paths';
-import { isComplete, secretKeyForApp, type AppPreferences, type TenantBrand } from '../config/schema';
+import { NEW_BOT_PROJECT_DEFAULTS, isComplete, secretKeyForApp, type AppPreferences, type TenantBrand } from '../config/schema';
 import { validateAppCredentials } from '../utils/feishu-auth';
-import { addBot, loadBots, uniqueName } from '../config/bots';
+import { addBot, loadBots, uniqueName, setActiveBots } from '../config/bots';
 import { log } from '../core/logger';
 
 /**
@@ -20,6 +20,7 @@ import { log } from '../core/logger';
  */
 
 export interface RegisterBotInput {
+  defaultProjectBackend?: string;
   appId: string;
   appSecret: string;
   tenant: TenantBrand;
@@ -104,12 +105,30 @@ export async function registerBotFromCredentials(
     const basePrefs = isComplete(existing) ? existing.preferences : undefined;
     // 扫码人 open_id → 落成 owner+admin（与 CLI wizard 对齐）。
     const preferences = withOwnerAdmin(basePrefs, ownerOpenId);
+    if (!isComplete(existing)) preferences.newProjectDefaults = NEW_BOT_PROJECT_DEFAULTS;
+    if (input.defaultProjectBackend) preferences.defaultProjectBackend = input.defaultProjectBackend;
     const cfg = await buildEncryptedAccountConfig(appId, tenant, preferences);
     await saveConfig(cfg, files.configFile);
 
     const reg = await loadBots();
     const name = uniqueName(reg, input.desiredName ?? v.botName ?? appId);
     await addBot({ name, appId, tenant, botName: v.botName, createdAt: Date.now() });
+
+    // 新注册的 bot 自动加入活跃集，确保 `run` 启动时它会被拉起连接飞书。
+    // 保留已有 active bot，只追加新的——用户后续可用 `bot use` 精细控制。
+    try {
+      const currentReg = await loadBots();
+      const activeAppIds = currentReg.bots
+        .filter((b) => b.active === true)
+        .map((b) => b.appId);
+      if (!activeAppIds.includes(appId)) {
+        activeAppIds.push(appId);
+        await setActiveBots(activeAppIds);
+        log.info('register-bot', 'bot-activated', { appId, activeCount: activeAppIds.length });
+      }
+    } catch (err) {
+      log.warn('register-bot', 'activate-failed', { error: err instanceof Error ? err.message : String(err) });
+    }
 
     log.info('register-bot', 'bot-registered', { name, appId, bot: v.botName ?? null });
     return { ok: true, name, appId, tenant, botName: v.botName, missingScopes: v.missingScopes };

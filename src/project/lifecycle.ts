@@ -57,6 +57,8 @@ export interface JoinGroupInput {
   chatId: string;
   /** open_id of the admin who added the bot + submitted the bind. */
   addedBy: string;
+  /** Private chats have no group welcome or pin. */
+  skipOnboarding?: boolean;
   /** when set, bind this existing folder; otherwise create a blank project. */
   existingPath?: string;
   /** optional config.json override for the parent directory of blank projects. */
@@ -213,6 +215,8 @@ export async function joinExistingGroup(channel: LarkChannel, input: JoinGroupIn
 
   // Onboarding only (no announcement / Pin / tab — see onboardGroup's joined
   // branch); best-effort, the binding holds even if the welcome card fails.
-  await onboardGroup(channel, project).catch((err) => log.fail('project', err, { phase: 'onboard-join' }));
+  if (!input.skipOnboarding) {
+    await onboardGroup(channel, project).catch((err) => log.fail('project', err, { phase: 'onboard-join' }));
+  }
   return project;
 }

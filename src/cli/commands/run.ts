@@ -137,6 +137,8 @@ async function runOnboardingConsole(): Promise<void> {
       daemonStartedAt: startedAt,
       // 引导态没有 bot → 不注入 executeWrite/liveStatus；但全局能力齐备：扫码建 bot
       // （registerBotByQr 自给自足）、按需下载后端、重启/升级。
+      // 注册成功后重启：新 bot 自动成为 current/active，重启后上线。
+      postRegister: () => spawnDaemonControl('restart'),
       restartDaemon: () => spawnDaemonControl('restart'),
       applyUpdate: () => spawnDaemonControl('update'),
       stopDaemon: () => spawnDaemonControl('stop'),
@@ -271,6 +273,8 @@ async function runSingle(botName?: string): Promise<void> {
               }
             : undefined,
         daemonStartedAt: startedAt,
+        // 扫码注册成功后重启：新 bot 配置已落盘，重启加载即生效，无需手动 restart。
+        postRegister: () => spawnDaemonControl('restart'),
         // 重启 / 升级 / 停止走 detached helper：本进程被 service stop 杀掉后由 helper 续命。
         restartDaemon: () => spawnDaemonControl('restart'),
         applyUpdate: () => spawnDaemonControl('update'),

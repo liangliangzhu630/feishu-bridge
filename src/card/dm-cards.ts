@@ -767,7 +767,7 @@ export function buildProjectListCard(
 ): CardObject {
   if (projects.length === 0) {
     return card(
-      [md('还没有项目。点 **➕ 新建项目** 或直接发我一个项目名。'), actions([button('⬅️ 菜单', { a: DM.menu })])],
+      [md('还没有项目。新建时可以选择 Claude、Codex 或 DeepSeek Harness。'), actions([button('➕ 新建项目', { a: DM.newProject }, 'primary'), button('⬅️ 菜单', { a: DM.menu })])],
       { header: { title: '📁 项目列表', template: 'wathet' } },
     );
   }
@@ -782,7 +782,7 @@ export function buildProjectListCard(
       ? `${kindLabel(p.kind)}${(p.origin ?? 'created') === 'joined' ? ' · 🔗已加入' : ''}   ·   免@：${(p.noMention ?? defaultNoMention(p)) ? '开' : '关'}`
       : '⚠️ 未绑定群';
     elements.push(md(`**${p.name}**${p.blank ? ' _(空白)_' : ''}`));
-    elements.push(note(`${dir}\n${meta}`));
+    elements.push(note(`Agent · ${catalogById(p.backend ?? DEFAULT_BACKEND_ID)?.displayName ?? p.backend}\n${dir}\n${meta}`));
     const row: CardObject[] = [];
     if (p.chatId) row.push(linkButton('💬 打开群聊', openChatUrl(p.chatId)));
     row.push(button(`🧵 ${topicCount} 话题`, { a: DM.projectTopics, n: p.name }));
@@ -797,7 +797,7 @@ export function buildProjectListCard(
   const nav: CardObject[] = [];
   if (cur > 0) nav.push(button('⬅️ 上一页', { a: DM.projects, p: cur - 1 }));
   if (cur < pageCount - 1) nav.push(button('下一页 ➡️', { a: DM.projects, p: cur + 1 }));
-  nav.push(button('⬅️ 菜单', { a: DM.menu }));
+  nav.push(button('➕ 新建项目', { a: DM.newProject }, 'primary'), button('⬅️ 菜单', { a: DM.menu }));
   elements.push(actions(nav));
   return card(elements, { header: { title: '📁 项目列表', template: 'wathet' } });
 }

@@ -1,6 +1,8 @@
+import { createInterface } from 'node:readline/promises';
+import { visibleCatalog } from '../agent/catalog';
 import { loadConfig, saveConfig, buildEncryptedAccountConfig } from '../config/store';
 import { setSecret } from '../config/keystore';
-import { isComplete, secretKeyForApp, type AppConfig } from '../config/schema';
+import { NEW_BOT_PROJECT_DEFAULTS, isComplete, secretKeyForApp, type AppConfig } from '../config/schema';
 import { resolveAppSecret } from '../config/secret-resolver';
 import { runRegistrationWizard } from './wizard';
 import { validateAppCredentials } from '../utils/feishu-auth';
@@ -118,6 +120,24 @@ export async function registerNewBot(desiredName?: string): Promise<OnboardResul
     return null;
   }
 
+  const choices = visibleCatalog();
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  let defaultProjectBackend: string;
+  try {
+    console.log('选择机器人的默认 Agent。首次接入后，新建项目默认完全访问并允许联网。');
+    choices.forEach((entry, index) => console.log(index + 1, entry.displayName, entry.blurb));
+    while (true) {
+      const answer = await terminal.question('输入编号，回车默认 Codex：');
+      const choice = choices[Number(answer.trim() || '1') - 1];
+      if (choice) {
+        defaultProjectBackend = choice.id;
+        break;
+      }
+      console.log('请输入列表中的编号');
+    }
+  } finally {
+    terminal.close();
+  }
   const wizardCfg = await runRegistrationWizard();
   const app = wizardCfg.accounts.app;
   if (typeof app.secret !== 'string') {
@@ -135,7 +155,14 @@ export async function registerNewBot(desiredName?: string): Promise<OnboardResul
 
   await setSecret(secretKeyForApp(app.id), app.secret);
   useBotDir(app.id); // from here all per-bot files land under bots/<appId>/
-  const cfg = await buildEncryptedAccountConfig(app.id, app.tenant, wizardCfg.preferences);
+  const existing = await loadConfig();
+  const preferences = {
+    ...existing.preferences,
+    ...wizardCfg.preferences,
+    ...(!isComplete(existing) ? { newProjectDefaults: NEW_BOT_PROJECT_DEFAULTS } : {}),
+    defaultProjectBackend,
+  };
+  const cfg = await buildEncryptedAccountConfig(app.id, app.tenant, preferences);
   await saveConfig(cfg);
 
   const reg = await loadBots();

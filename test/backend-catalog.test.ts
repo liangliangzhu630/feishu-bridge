@@ -67,12 +67,12 @@ describe('projectCreatableBackends —— 飞书新建/绑定卡的「可选后�
   });
 
   it('qa 档（外部群）→ codex + 已装的 claude-agent 都可选（两者都支持 qa 档）', () => {
-    expect(ids('qa', () => true)).toEqual(['codex-appserver', 'claude-agent']);
+    expect(ids('qa', () => true)).toEqual(process.platform === 'win32' ? ['codex-appserver'] : ['codex-appserver', 'claude-agent']);
   });
 
   it('任意权限档：codex 恒在；claude-agent 仅在「已装」时出现（按下载态过滤）', () => {
     for (const mode of ['qa', 'write', 'full'] as const) {
-      expect(ids(mode, () => true)).toEqual(['codex-appserver', 'claude-agent']);
+      expect(ids(mode, () => true)).toEqual(mode === 'full' ? ['codex-appserver', 'dsh-acp', 'claude-agent'] : ids('qa', () => true));
       expect(ids(mode, () => false)).toEqual(['codex-appserver']);
     }
   });
@@ -80,11 +80,11 @@ describe('projectCreatableBackends —— 飞书新建/绑定卡的「可选后�
 
 describe('可见 catalog 与注册派生（codex + claude-agent）', () => {
   it('visibleCatalog() 含 codex 与 claude-agent（Web 后端页 / 体检页 / picker 数据源）', () => {
-    expect(visibleCatalog().map((e) => e.id)).toEqual(['codex-appserver', 'claude-agent']);
+    expect(visibleCatalog().map((e) => e.id)).toEqual(['codex-appserver', 'dsh-acp', 'claude-agent']);
   });
 
   it('catalogBackendIds 与 REGISTRY 配对不破（两条）', () => {
-    expect([...catalogBackendIds()].sort()).toEqual(['claude-agent', 'codex-appserver']);
+    expect([...catalogBackendIds()].sort()).toEqual(['claude-agent', 'codex-appserver', 'dsh-acp']);
     // 工厂存在：两个 id 都能构造出实例。
     expect(createBackend('codex-appserver').id).toBe('codex-appserver');
     expect(createBackend('claude-agent').id).toBe('claude-agent');

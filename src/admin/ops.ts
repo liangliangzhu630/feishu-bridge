@@ -245,7 +245,7 @@ export async function performSetPermissionMode(opts: {
   const entry = p.backend ? catalogById(p.backend) : undefined;
   if (entry?.supportedModes) {
     const resMode = opts.mode ?? effectiveMode(p);
-    const resGuest = opts.guestMode ?? effectiveGuestMode(p);
+    const resGuest = opts.guestMode ?? p.guestMode ?? resMode;
     const bad = [...new Set([resMode, resGuest])].find((t) => !entry.supportedModes!.includes(t));
     if (bad !== undefined) {
       return {

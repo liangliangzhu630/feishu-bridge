@@ -35,6 +35,15 @@ import type { PermissionMode } from '../types';
 // File-writing built-in tools to strip in qa (read-only). Names per SDK 0.3.178
 // (MultiEdit was folded into Edit; listing an unknown tool only warns, so we keep
 // the real ones).
+export const claudeSupportedModes: readonly PermissionMode[] =
+  process.platform === 'win32' ? ['full'] : ['qa', 'write', 'full'];
+
+export function assertClaudePlatformMode(mode: PermissionMode | undefined): void {
+  if (mode && !claudeSupportedModes.includes(mode)) {
+    throw new Error('原生 Windows 上 Claude 无法使用只读或项目内读写沙箱。请在已配置「完全访问」的可信 Claude 项目群里发送任务，或在 WSL2 中运行 Bridge。');
+  }
+}
+
 const WRITE_TOOLS = ['Write', 'Edit', 'NotebookEdit'];
 const NETWORK_TOOLS = ['WebFetch', 'WebSearch'];
 

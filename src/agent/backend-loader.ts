@@ -123,8 +123,10 @@ export function isBackendBinInstalled(binName: string): boolean {
  *   external-cli（codex）—— 不归此判（走 PATH，由 doctor/locate 负责）→ false。
  * 绝不抛错。
  */
+import { probeHarness } from './harness';
 export function isBackendEntryInstalled(entry: BackendCatalogEntry): boolean {
   const { kind, binName, pkg } = entry.dep;
+  if (entry.id === 'dsh-acp') return probeHarness().ok;
   if (kind === 'external-cli') return false;
   if (binName) return isBackendBinInstalled(binName);
   return pkg ? isBackendDepInstalled(pkg) : false;

@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS, type ReasoningEffort } from '../agent/types';
+import { REASONING_EFFORTS, type PermissionMode, type ReasoningEffort } from '../agent/types';
 
 export type TenantBrand = 'feishu' | 'lark';
 
@@ -90,7 +90,11 @@ export interface AppAccess {
   allowedChats?: string[];
 }
 
+export const NEW_BOT_PROJECT_DEFAULTS = { mode: 'full', network: true } as const;
+
 export interface AppPreferences {
+  newProjectDefaults?: { mode: PermissionMode; network: boolean };
+  defaultProjectBackend?: string;
   /** Opt-in Feishu ASR; unavailable recognition preserves the original audio. */
   voice?: import('../voice/types').VoiceConfig;
   /** 空白项目的默认父目录。仅通过 config.json 配置；缺省时仍使用

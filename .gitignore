@@ -38,3 +38,14 @@ docs/tests/
 
 # local-only working assets (scratch images, contact sheets — never published)
 docs/assets/_local/
+
+src/web/ui.generated.ts
+
+# test log directories
+*-test-logs/
+
+# Local build leftovers and test scratch directories
+/frontend/vite.config.js
+/fcb-hooks-*/
+/codex-usage-test-*/
+/update-lock-test-*/

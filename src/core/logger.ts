@@ -62,7 +62,7 @@ function inTestEnv(): boolean {
  * 大量 mock 触发的 error/warn 若写进生产日志 ~/.feishu-codex-bridge/logs/，会
  * 淹没真实告警（e2e 实测三批污染）。改道临时目录而不是禁用：文件 sink 的代码
  * 路径仍被完整执行，且测试可以断言落盘行为。 */
-export const TEST_LOGS_DIR = join(tmpdir(), 'feishu-codex-bridge-test-logs');
+export const TEST_LOGS_DIR = join(tmpdir(), 'feishu-bridge-test-logs');
 
 function logsDir(): string {
   return inTestEnv() ? TEST_LOGS_DIR : join(paths.appDir, 'logs');

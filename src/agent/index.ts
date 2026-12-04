@@ -1,3 +1,4 @@
+import { HarnessBackend } from './harness';
 import type { AgentBackend } from './types';
 import { DEFAULT_BACKEND_ID } from './types';
 import { catalogBackendIds } from './catalog';
@@ -18,6 +19,7 @@ export { DEFAULT_BACKEND_ID } from './types';
  */
 const REGISTRY = new Map<string, () => AgentBackend>([
   ['codex-appserver', () => new CodexAppServerBackend()],
+  ['dsh-acp', () => new HarnessBackend()],
   ['claude-agent', () => new ClaudeAgentBackend()],
 ]);
 

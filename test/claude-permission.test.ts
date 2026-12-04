@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { permissionOptions } from '../src/agent/claude-agent/permission';
+import { assertClaudePlatformMode, permissionOptions } from '../src/agent/claude-agent/permission';
 
 /**
  * 锁定 claude-agent 三档权限 → SDK 选项的映射（安全关键，纯函数无网络）。
@@ -57,4 +57,10 @@ describe('permissionOptions —— 三档权限映射', () => {
       expect((o.sandbox as { failIfUnavailable?: boolean }).failIfUnavailable).toBe(true);
     }
   });
+});
+
+it.runIf(process.platform === 'win32')('rejects restricted Claude sessions before the SDK starts', () => {
+  expect(() => assertClaudePlatformMode('qa')).toThrow('原生 Windows');
+  expect(() => assertClaudePlatformMode('write')).toThrow('原生 Windows');
+  expect(() => assertClaudePlatformMode('full')).not.toThrow();
 });
