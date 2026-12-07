@@ -912,7 +912,18 @@ export function createOrchestrator(
     };
   }
 
-  const dmBindings = new Map<string, Promise<Project>>();
+  const pendingChatBindings = new Map<string, Promise<Project>>();
+
+  function ensureChatProject(chatId: string, bind: () => Promise<Project>): Promise<Project> {
+    let pending = pendingChatBindings.get(chatId);
+    if (!pending) {
+      pending = getProjectByChatId(chatId)
+        .then(project => project ?? bind())
+        .finally(() => pendingChatBindings.delete(chatId));
+      pendingChatBindings.set(chatId, pending);
+    }
+    return pending;
+  }
 
   async function handleDmWork(msg: NormalizedMessage): Promise<void> {
     const text = msg.content.trim();
@@ -923,26 +934,18 @@ export function createOrchestrator(
     if (!text) return;
 
     try {
-      let binding = dmBindings.get(msg.chatId);
-      if (!binding) {
-        const backend = cfg.preferences?.defaultProjectBackend;
-        binding = getProjectByChatId(msg.chatId).then(project => {
-          if (project) return project;
-          return joinExistingGroup(channel, {
-            name: `私聊-${msg.chatId}`,
-            chatId: msg.chatId,
-            addedBy: msg.senderId,
-            projectsRootDir: cfg.preferences?.projectsRootDir,
-            kind: 'single',
-            backend,
-            mode: cfg.preferences?.newProjectDefaults?.mode ?? (backend === 'claude-agent' ? 'full' : bindModeFor(backend)),
-            network: cfg.preferences?.newProjectDefaults?.network,
-            skipOnboarding: true,
-          });
-        }).finally(() => dmBindings.delete(msg.chatId));
-        dmBindings.set(msg.chatId, binding);
-      }
-      const project = await binding;
+      const backend = cfg.preferences?.defaultProjectBackend;
+      const project = await ensureChatProject(msg.chatId, () => joinExistingGroup(channel, {
+        name: `私聊-${msg.chatId}`,
+        chatId: msg.chatId,
+        addedBy: msg.senderId,
+        projectsRootDir: cfg.preferences?.projectsRootDir,
+        kind: 'single',
+        backend,
+        mode: cfg.preferences?.newProjectDefaults?.mode ?? (backend === 'claude-agent' ? 'full' : bindModeFor(backend)),
+        network: cfg.preferences?.newProjectDefaults?.network,
+        skipOnboarding: true,
+      }));
       const perm = turnSession(msg.chatId, project, msg.senderId);
       if (project.backend === 'claude-agent') assertClaudePlatformMode(perm.mode);
       const goal = parseGoalTrigger(text);
@@ -1003,24 +1006,27 @@ export function createOrchestrator(
     // 新群自动绑定项目：拉进群后 @我 直接干活，无需手动绑定
     if (!project && msg.mentionedBot) {
       const backend = cfg.preferences?.defaultProjectBackend;
-      if (!isAdmin(cfg, msg.senderId) || bindModeFor(backend) === 'full') {
+      const mode = bindModeFor(backend);
+      if (!isAdmin(cfg, msg.senderId) || mode === 'full') {
         await channel.send(msg.chatId, { markdown: '请管理员先在私聊中绑定此群并选择项目权限。' }, { replyTo: msg.messageId })
           .catch(err => log.fail('card', err, { phase: 'group-bind-reply' }));
         return;
       }
-      log.info('intake', 'auto-bind-group', { chatId: msg.chatId.slice(-6) });
       try {
-        const groupName = `群-${msg.chatId}`;
-        project = await joinExistingGroup(channel, {
-          name: groupName,
-          chatId: msg.chatId,
-          addedBy: msg.senderId,
-          projectsRootDir: cfg.preferences?.projectsRootDir,
-          kind: 'multi',
-          backend: cfg.preferences?.defaultProjectBackend,
-          mode: bindModeFor(cfg.preferences?.defaultProjectBackend),
+        project = await ensureChatProject(msg.chatId, async () => {
+          log.info('intake', 'auto-bind-group', { chatId: msg.chatId.slice(-6) });
+          const bound = await joinExistingGroup(channel, {
+            name: `群-${msg.chatId}`,
+            chatId: msg.chatId,
+            addedBy: msg.senderId,
+            projectsRootDir: cfg.preferences?.projectsRootDir,
+            kind: 'multi',
+            backend,
+            mode,
+          });
+          log.info('intake', 'auto-bind-done', { name: bound.name });
+          return bound;
         });
-        log.info('intake', 'auto-bind-done', { name: project.name });
       } catch (err) {
         log.warn('intake', 'auto-bind-failed', { chatId: msg.chatId.slice(-6), error: err instanceof Error ? err.message : String(err) });
         await channel

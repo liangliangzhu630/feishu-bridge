@@ -90,7 +90,7 @@ beforeAll(async () => {
   // 每 bot 的完成提醒来自各自 config.json；A 自定义，B 缺省走 failures / 3。
   writeFileSync(
     botPaths(BOT_A).configFile,
-    JSON.stringify({ preferences: { completionReminder: { mode: 'long', longTaskMinutes: 7 } } }),
+    JSON.stringify({ preferences: { defaultProjectBackend: 'dsh-acp', completionReminder: { mode: 'long', longTaskMinutes: 7 } } }),
     'utf8',
   );
   for (const [threadId, chatId] of [
@@ -140,6 +140,8 @@ describe('createReadonlyAdminService · 只读方法（显式路径，不碰全�
     expect(a.current).toBe(true);
     expect(a.active).toBe(true);
     expect(a.botName).toBe('阿尔法');
+    expect(a.defaultAgentName).toBe('DeepSeek Harness');
+    expect(b.defaultAgentName).toBe('Codex');
     expect(a.completionReminder).toEqual({ mode: 'long', longTaskMinutes: 7 });
     expect(b.completionReminder).toEqual({ mode: 'failures', longTaskMinutes: 3 });
     expect(b.current).toBe(false);
@@ -149,6 +151,26 @@ describe('createReadonlyAdminService · 只读方法（显式路径，不碰全�
     expect(b.running).toBe(false);
     expect(a.connection).toBeUndefined();
   });
+
+  it.each(['null', '{', '{"preferences":{"defaultProjectBackend":42}}'])(
+    'listBots：单个 Bot 的异常 config %s 降级为默认值', async (config) => {
+      const file = botPaths(BOT_B).configFile;
+      writeFileSync(file, config, 'utf8');
+      try {
+        const bots = await service.listBots();
+        expect(bots).toEqual(expect.arrayContaining([
+          expect.objectContaining({ appId: BOT_A, defaultAgentName: 'DeepSeek Harness' }),
+          expect.objectContaining({
+            appId: BOT_B,
+            defaultAgentName: 'Codex',
+            completionReminder: { mode: 'failures', longTaskMinutes: 3 },
+          }),
+        ]));
+      } finally {
+        rmSync(file, { force: true });
+      }
+    },
+  );
 
   it('listProjects：effective 字段已解析（默认值回填）+ 话题数按 chatId 聚合', async () => {
     const projects = await service.listProjects(BOT_A);

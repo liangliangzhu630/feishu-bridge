@@ -43,7 +43,7 @@ vi.mock('../src/config/paths', async () => {
 
 import { registerBotFromCredentials } from '../src/bot/register-bot';
 import { getSecret } from '../src/config/keystore';
-import { loadBots } from '../src/config/bots';
+import { activeBots, loadBots, saveBots } from '../src/config/bots';
 import { botPaths, paths } from '../src/config/paths';
 import { secretKeyForApp } from '../src/config/schema';
 
@@ -147,6 +147,32 @@ describe('registerBotFromCredentials · 注册落盘', () => {
     expect(await getSecret(secretKeyForApp('cli_dup1234567'))).toBe('secret-2');
     const reg = await loadBots();
     expect(reg.bots.filter((b) => b.appId === 'cli_dup1234567')).toHaveLength(1);
+  });
+
+  it('注册新 Bot 时保留旧版注册表中由 current 隐式启用的 Bot', async () => {
+    const previous = await loadBots();
+    const legacyId = 'cli_legacy123';
+    const newId = 'cli_newbot123';
+    await saveBots({
+      version: 1,
+      current: legacyId,
+      bots: [
+        { name: 'legacy', appId: legacyId, tenant: 'feishu', createdAt: 1 },
+        { name: 'other', appId: 'cli_other123', tenant: 'feishu', createdAt: 2 },
+      ],
+    });
+    try {
+      const result = await registerBotFromCredentials(
+        { appId: newId, appSecret: 'sec', tenant: 'feishu', ownerOpenId: 'ou_scanner' },
+        okValidate,
+      );
+      expect(result.ok).toBe(true);
+      const registry = await loadBots();
+      expect(activeBots(registry).map((bot) => bot.appId)).toEqual([legacyId, newId]);
+      expect(registry.current).toBe(legacyId);
+    } finally {
+      await saveBots(previous);
+    }
   });
 
   it('lark 租户透传给探活与注册', async () => {

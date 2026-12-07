@@ -121,20 +121,28 @@ export function activeBots(reg: BotsRegistry): BotEntry[] {
  */
 export async function setActiveBots(appIds: string[]): Promise<BotsRegistry> {
   const reg = await loadBots();
-  const want = new Set(appIds);
-  for (const b of reg.bots) b.active = want.has(b.appId);
-  const firstActive = reg.bots.find((b) => b.active);
-  if (firstActive) reg.current = firstActive.appId;
+  applyActiveBots(reg, new Set(appIds));
   await saveBots(reg);
   return reg;
 }
 
-/** Add (or replace by appId) a bot; first bot added becomes current. */
-export async function addBot(entry: BotEntry): Promise<BotsRegistry> {
+function applyActiveBots(reg: BotsRegistry, appIds: ReadonlySet<string>): void {
+  for (const b of reg.bots) b.active = appIds.has(b.appId);
+  const firstActive = reg.bots.find((b) => b.active);
+  if (firstActive) reg.current = firstActive.appId;
+}
+
+/** Add (or replace by appId) a bot. Optionally activate it in the same write. */
+export async function addBot(entry: BotEntry, opts?: { activate?: boolean }): Promise<BotsRegistry> {
   const reg = await loadBots();
+  const active = opts?.activate ? new Set(activeBots(reg).map((b) => b.appId)) : undefined;
   reg.bots = reg.bots.filter((b) => b.appId !== entry.appId);
   reg.bots.push(entry);
   if (!reg.current) reg.current = entry.appId;
+  if (active) {
+    active.add(entry.appId);
+    applyActiveBots(reg, active);
+  }
   await saveBots(reg);
   return reg;
 }

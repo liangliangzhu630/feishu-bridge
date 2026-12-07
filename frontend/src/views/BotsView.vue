@@ -20,6 +20,9 @@
             </div>
           </template>
         </el-table-column>
+        <el-table-column prop="defaultAgentName" label="默认 Agent" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.defaultAgentName || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="appId" label="App ID" width="180" show-overflow-tooltip />
         <el-table-column label="租户" width="80" align="center">
           <template #default="{ row }">
@@ -116,7 +119,7 @@
     </el-dialog>
 
     <!-- 初始化状态对话框 -->
-    <el-dialog v-model="showSetupDialog" title="初始化状态" width="600px">
+    <el-dialog v-model="showSetupDialog" title="初始化状态" width="600px" @close="showSetupDialog = false">
       <div v-if="setupStatus">
         <el-steps :active="getSetupStep(setupStatus)" finish-status="success" simple style="margin-bottom: 24px">
           <el-step title="密钥" />
@@ -180,7 +183,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, watch, onMounted, onUnmounted } from 'vue'
 import {
   listBots,
   getSetupStatus,
@@ -208,8 +211,8 @@ let registerAbort: AbortController | null = null
 
 // 初始化状态对话框
 const showSetupDialog = ref(false)
+const setupBot = shallowRef<AdminBot | null>(null)
 const setupStatus = ref<AdminSetupStatus | null>(null)
-let setupPollTimer: ReturnType<typeof setInterval> | null = null
 
 function eventStateLabel(state: string): string {
   const map: Record<string, string> = {
@@ -284,7 +287,7 @@ async function startRegister() {
       ElMessage.success(`机器人「${result.name}」已注册`)
       void loadBots().then(() => {
         const bot = bots.value.find(item => item.appId === result.appId)
-        if (bot) void showSetupStatus(bot)
+        if (bot) showSetupStatus(bot)
       })
     } else if (event === 'error') {
       const err = data as { message: string }
@@ -347,34 +350,46 @@ async function handleDelete(row: AdminBot) {
 }
 
 // 查看初始化状态
-async function showSetupStatus(row: AdminBot) {
-  showSetupDialog.value = true
+function showSetupStatus(row: AdminBot) {
+  if (showSetupDialog.value && setupBot.value === row) return
   setupStatus.value = null
+  setupBot.value = row
+  showSetupDialog.value = true
+}
 
-  // 立即获取一次
-  try {
-    setupStatus.value = await getSetupStatus(row.appId)
-  } catch {
-    setupStatus.value = {
-      appId: row.appId,
-      tenant: row.tenant,
-      credentials: { ok: false, reason: '配置缺失' },
-      connection: { running: row.running },
-      event: { state: 'unchecked' },
-      scopes: { grantUrl: '' },
-      eventConfigUrl: '',
+watch([showSetupDialog, setupBot], ([open, bot], _previous, onCleanup) => {
+  if (!open || !bot) return
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  onCleanup(() => {
+    controller.abort()
+    clearTimeout(timer)
+  })
+
+  const refresh = async () => {
+    try {
+      const status = await getSetupStatus(bot.appId, signal)
+      if (!signal.aborted) setupStatus.value = status
+    } catch {
+      if (!signal.aborted && setupStatus.value === null) {
+        setupStatus.value = {
+          appId: bot.appId,
+          tenant: bot.tenant,
+          credentials: { ok: false, reason: '配置缺失' },
+          connection: { running: bot.running },
+          event: { state: 'unchecked' },
+          scopes: { grantUrl: '' },
+          eventConfigUrl: '',
+        }
+      }
+    } finally {
+      if (!signal.aborted) timer = setTimeout(refresh, 5000)
     }
   }
-
-  // 每 5 秒轮询
-  setupPollTimer = setInterval(async () => {
-    try {
-      setupStatus.value = await getSetupStatus(row.appId)
-    } catch {
-      // Ignore polling errors
-    }
-  }, 5000)
-}
+  void refresh()
+}, { flush: 'sync' })
 
 onMounted(() => {
   loadBots()
@@ -383,7 +398,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   registerAbort?.abort()
-  if (setupPollTimer) clearInterval(setupPollTimer)
 })
 </script>
 

@@ -159,10 +159,13 @@ describe('Claude backend native session titles', () => {
     const query = vi.fn()
       .mockReturnValueOnce(firstQuery)
       .mockReturnValueOnce(resumedQuery);
+    const getSessionInfo = vi.fn(async (): Promise<SDKSessionInfo> => ({
+      sessionId: 'session-1', summary: '', lastModified: 1,
+    }));
     const sdk = {
       query,
       listSessions: vi.fn(),
-      getSessionInfo: vi.fn(),
+      getSessionInfo,
       getSessionMessages: vi.fn(),
       renameSession: vi.fn(),
     } as unknown as ClaudeSdkFacade;
@@ -170,6 +173,8 @@ describe('Claude backend native session titles', () => {
 
     const fresh = await backend.startThread({ cwd: '/repo' });
     const resumed = await backend.resumeThread({ cwd: '/repo', sessionId: 'session-1' });
+    expect(getSessionInfo).toHaveBeenCalledOnce();
+    expect(getSessionInfo).toHaveBeenCalledWith('session-1', { dir: '/repo' });
 
     for (const call of query.mock.calls) {
       expect(call[0].options?.env).toEqual(expect.objectContaining({

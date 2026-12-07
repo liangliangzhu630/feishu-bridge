@@ -44,6 +44,7 @@ vi.mock('../src/card/run-card-stream', () => ({
 }));
 import { createOrchestrator } from '../src/bot/handle-message';
 import type { AppConfig } from '../src/config/schema';
+import type { Project } from '../src/project/registry';
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -111,6 +112,28 @@ afterEach(async () => {
   await orchestrator?.shutdown();
 });
 const until = (check: () => void) => vi.waitFor(check);
+
+describe('Feishu group auto-binding', () => {
+  it('shares the first binding and delivers both concurrent messages', async () => {
+    const binding = deferred<Project>();
+    const run = thread();
+    fake.getProjectByChatId.mockResolvedValue(undefined);
+    fake.joinExistingGroup.mockRejectedValue(new Error('already bound')).mockReturnValueOnce(binding.promise);
+    fake.backend.startThread.mockResolvedValue({ ...run.t, supportsSteer: false });
+    const bot = setup();
+
+    const incoming = Promise.all([bot.onMessage(message('first prompt')), bot.onMessage(message('second prompt'))]);
+    await until(() => expect(fake.joinExistingGroup).toHaveBeenCalled());
+    binding.resolve({ name: '群-chat', chatId: 'chat', cwd: '/test', blank: true, createdAt: 1, kind: 'multi', mode: 'qa' });
+    await incoming;
+
+    expect(fake.joinExistingGroup).toHaveBeenCalledTimes(1);
+    await until(() => expect(run.consumed[0]?.text).toContain('first prompt'));
+    run.turns[0]!.resolve();
+    await until(() => expect(run.consumed[1]?.text).toContain('second prompt'));
+    run.turns[1]!.resolve();
+  });
+});
 
 describe('Feishu private chat', () => {
   it('creates an administrator’s first Claude private project in full mode', async () => {

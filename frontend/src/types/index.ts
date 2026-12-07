@@ -85,6 +85,7 @@ export interface AdminBot {
   appId: string
   tenant: 'feishu' | 'lark'
   botName?: string
+  defaultAgentName?: string
   active: boolean
   current: boolean
   running: boolean

@@ -258,6 +258,7 @@ export interface AdminBot {
   appId: string;
   tenant: 'feishu' | 'lark';
   botName?: string;
+  defaultAgentName?: string;
   /** run/start 会带起它（bot use 的多选活跃集） */
   active: boolean;
   /** bots.json 的 current（单 bot 代码路径的主 bot） */
@@ -526,12 +527,14 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
   }
 
   /** config 损坏/缺失不能拖垮整个 /api/state；按 schema 的安全默认值降级。 */
-  async function completionReminderFor(botId: string): Promise<ResolvedCompletionReminderConfig> {
-    try {
-      return getCompletionReminderConfig((await loadConfig(botPaths(botId).configFile)) as AppConfig);
-    } catch {
-      return getCompletionReminderConfig({} as AppConfig);
-    }
+  async function botListPreferences(botId: string) {
+    const config = (await loadConfig(botPaths(botId).configFile).catch(() => undefined)) ?? {};
+    const configuredBackend = config.preferences?.defaultProjectBackend;
+    const backend = typeof configuredBackend === 'string' && configuredBackend ? configuredBackend : DEFAULT_BACKEND_ID;
+    return {
+      defaultAgentName: catalogById(backend)?.displayName ?? backend,
+      completionReminder: getCompletionReminderConfig(config as AppConfig),
+    };
   }
 
   function executeWrite(botId: string, action: string, op: AdminWriteOp): Promise<void> {
@@ -553,7 +556,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       const configured = reg.bots.some((b) => b.active !== undefined);
       const out: AdminBot[] = [];
       for (const b of reg.bots) {
-        const [run, completionReminder] = await Promise.all([runState(b.appId), completionReminderFor(b.appId)]);
+        const [run, preferences] = await Promise.all([runState(b.appId), botListPreferences(b.appId)]);
         out.push({
           name: b.name,
           appId: b.appId,
@@ -566,7 +569,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
           pid: run.pid,
           startedAt: run.startedAt,
           connection: run.connection,
-          completionReminder,
+          ...preferences,
         });
       }
       return out;

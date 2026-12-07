@@ -52,8 +52,8 @@ export async function listBots(): Promise<AdminBot[]> {
 }
 
 /** 获取机器人初始化状态 */
-export async function getSetupStatus(appId: string): Promise<AdminSetupStatus> {
-  const res = await request.get(`/bots/${encodeURIComponent(appId)}/setup-status`)
+export async function getSetupStatus(appId: string, signal?: AbortSignal): Promise<AdminSetupStatus> {
+  const res = await request.get(`/bots/${encodeURIComponent(appId)}/setup-status`, { signal })
   return res.data as AdminSetupStatus
 }
 
