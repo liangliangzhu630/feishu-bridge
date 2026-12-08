@@ -20,7 +20,7 @@ program
 // ── 进程 / 守护 ──────────────────────────────────────────────
 program
   .command('run')
-  .description('前台启动活跃机器人（多个则各自独立进程；没配置则先扫码 init；Ctrl+C 优雅退出）')
+  .description('前台启动活跃机器人（各自独立进程；没配置则先扫码 init；Ctrl+C 优雅退出）')
   .option('--bot <name>', '只启动指定的一个机器人（名字或 appId）')
   .action(async (options: { bot?: string }) => {
     await runRun(options.bot);
@@ -125,7 +125,7 @@ bot
 // ── 杂项 ─────────────────────────────────────────────────────
 program
   .command('doctor')
-  .description('本地自检：codex / 登录 / lark-cli / 当前机器人配置')
+  .description('启动前自检：Node / Agent / 飞书机器人配置与事件订阅')
   .action(async () => {
     await runDoctor();
   });

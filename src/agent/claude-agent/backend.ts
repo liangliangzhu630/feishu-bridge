@@ -299,6 +299,26 @@ export class ClaudeAgentBackend implements AgentBackend {
     }
   }
 
+  async readModelName(session?: Pick<ResumeThreadOptions, 'cwd' | 'sessionId' | 'model'>): Promise<string | undefined> {
+    if (!session) return undefined;
+    try {
+      const sdk = await this.sdkLoader();
+      const messages = await sdk.getSessionMessages(session.sessionId, { dir: session.cwd });
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (message?.type !== 'assistant' || message.parent_tool_use_id != null) continue;
+        if ('parent_agent_id' in message && message.parent_agent_id != null) continue;
+        const value = (message.message as { model?: unknown } | undefined)?.model;
+        const model = typeof value === 'string' ? value.trim() : '';
+        if (model && model !== '<synthetic>' && model !== 'default') return model;
+      }
+    } catch {
+      // The SDK or its native transcript may be unavailable in the console process.
+    }
+    const saved = typeof session.model === 'string' ? session.model.trim() : '';
+    return saved && saved !== 'default' ? saved : undefined;
+  }
+
   async readSessionTitle(cwd: string, sessionId: string): Promise<string | undefined> {
     const sdk = await this.sdkLoader();
     // Read the exact transcript metadata instead of a bounded list page: an old

@@ -1,4 +1,4 @@
-import { desktopModels } from './harness-models';
+import { desktopModels, readDesktopModelName } from './harness-models';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
@@ -10,7 +10,7 @@ export function probeHarness() {
   const result = spawnProcessSync(binary(), ['--version'], { timeout: 4000, encoding: 'utf8' });
   const ok = result.status === 0;
   return { ok, location: binary(), version: ok ? String(result.stdout).trim() : null,
-    hint: ok ? undefined : '请安装 DSH 或设置 DSH_BIN 后重启 Bridge' };
+    hint: ok ? '已发现 Harness CLI；模型配置会在首次任务时确认' : '请安装 DSH 或设置 DSH_BIN 后重启 Bridge' };
 }
 
 function unsupported(): never { throw new Error('Harness ACP 暂不支持此操作'); }
@@ -152,6 +152,7 @@ export class HarnessBackend implements AgentBackend {
   async doctor() { return probeHarness(); }
   async isAvailable() { return probeHarness().ok; }
   async listModels() { return []; }
+  readModelName() { return readDesktopModelName(); }
   async listThreads() { return []; }
   readHistory = unsupported;
   private connect(opts:StartThreadOptions, previous?:string) {

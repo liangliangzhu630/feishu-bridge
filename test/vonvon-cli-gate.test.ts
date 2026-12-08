@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   label: 'ai.feishu-codex-bridge.bot',
   loadBots: vi.fn(),
   activeBots: vi.fn(),
+  ensureAnyAgent: vi.fn(async () => true),
   ensureOnboarded: vi.fn(),
   announceEventsWhenLive: vi.fn(),
   startBridge: vi.fn(),
@@ -27,7 +28,6 @@ const h = vi.hoisted(() => ({
   acquire: vi.fn(),
   uninstallLaunchd: vi.fn(),
   statusLaunchd: vi.fn(),
-  mountWebConsole: vi.fn(),
   install: vi.fn(),
   uninstall: vi.fn(),
   restart: vi.fn(),
@@ -47,8 +47,9 @@ vi.mock('../src/config/paths', () => ({
   },
 }));
 vi.mock('../src/core/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), fail: vi.fn() } }));
-vi.mock('../src/config/bots', () => ({ loadBots: h.loadBots, activeBots: h.activeBots }));
+vi.mock('../src/config/bots', () => ({ loadBots: h.loadBots, ensureRegistry: h.loadBots, activeBots: h.activeBots }));
 vi.mock('../src/bot/onboarding', () => ({
+  ensureAnyAgent: h.ensureAnyAgent,
   ensureOnboarded: h.ensureOnboarded,
   announceEventsWhenLive: h.announceEventsWhenLive,
 }));
@@ -72,10 +73,10 @@ vi.mock('../src/service/launchd', () => ({
 }));
 vi.mock('../src/service/win-startup', () => ({ clearServicePid: vi.fn(), recordServicePid: vi.fn() }));
 vi.mock('../src/service/adapter', () => ({
+  backgroundServiceAvailability: () => ({ available: true, platformName: 'test' }),
   getServiceAdapter: () => ({ install: h.install, uninstall: h.uninstall, restart: h.restart, status: h.status }),
 }));
 vi.mock('../src/web/discovery', () => ({ readWebConsole: () => undefined }));
-vi.mock('../src/web/mount', () => ({ mountWebConsole: h.mountWebConsole }));
 vi.mock('../src/admin/ops', () => ({ AdminWriteError: class extends Error {} }));
 vi.mock('../src/admin/ipc', () => ({ createAdminIpcResponder: vi.fn() }));
 vi.mock('../src/admin/service', () => ({ createAdminService: vi.fn(() => ({})) }));
@@ -115,7 +116,7 @@ beforeEach(() => {
     shutdown: vi.fn(),
   });
   h.create.mockResolvedValue({ code: 0 });
-  h.mountWebConsole.mockResolvedValue(undefined);
+  h.runSupervisor.mockResolvedValue(undefined);
   h.acquire.mockReturnValue(() => {});
   h.install.mockResolvedValue({ platformName: 'launchd (macOS)', installed: true, running: true });
   h.uninstall.mockResolvedValue(undefined);
@@ -151,11 +152,11 @@ afterEach(() => {
 function expectNothingStarted(): void {
   expect(h.loadBots).not.toHaveBeenCalled();
   expect(h.activeBots).not.toHaveBeenCalled();
+  expect(h.ensureAnyAgent).not.toHaveBeenCalled();
   expect(h.ensureOnboarded).not.toHaveBeenCalled();
   expect(h.acquire).not.toHaveBeenCalled();
   expect(h.startBridge).not.toHaveBeenCalled();
   expect(h.runSupervisor).not.toHaveBeenCalled();
-  expect(h.mountWebConsole).not.toHaveBeenCalled();
   expect(h.create).not.toHaveBeenCalled();
 }
 
@@ -436,9 +437,8 @@ describe('非 macOS：Vonvon Bot 只有 Mac 版，有标记也和 0.6.14 一样�
     setPlatform(platform);
     process.env.XPC_SERVICE_NAME = h.label;
     migrate();
-    vi.spyOn(process, 'once').mockImplementation(() => process); // 不注册真实的信号处理
-    void runRun();
-    await vi.waitFor(() => expect(h.mountWebConsole).toHaveBeenCalled());
+    await runRun();
+    expect(h.runSupervisor).toHaveBeenCalledWith([], expect.objectContaining({ appId: 'cli_a' }));
     expect(h.acquire).toHaveBeenCalledTimes(1);
     expect(h.startBridge).toHaveBeenCalledTimes(1);
     expect(h.uninstallLaunchd).not.toHaveBeenCalled();
@@ -510,9 +510,8 @@ describe('run 启动成功后：macOS 给主人发一次私聊，失败不影响
 
   /** runSingle 最后会永远挂着等连接；这里只等到它走过启动那一段。 */
   async function startRun(): Promise<void> {
-    vi.spyOn(process, 'once').mockImplementation(() => process); // 不注册真实的信号处理
-    void runRun();
-    await vi.waitFor(() => expect(h.mountWebConsole).toHaveBeenCalled());
+    await runRun();
+    expect(h.runSupervisor).toHaveBeenCalledWith([], expect.objectContaining({ appId: 'cli_a' }));
   }
 
   it('macOS：启动后给主人私聊一次，并记下', async () => {

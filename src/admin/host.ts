@@ -208,7 +208,7 @@ export async function doctorBackends(): Promise<BackendDoctorRow[]> {
         ok,
         version: probe?.version ?? null,
         location: probe?.location,
-        hint: ok ? undefined : (probe?.hint ?? entry.dep.detectHint),
+        hint: probe?.hint ?? (!ok ? entry.dep.detectHint : undefined),
         depState,
         installable,
         approxSizeMB: entry.dep.approxSizeMB,

@@ -1,8 +1,8 @@
-import { ensureOnboarded } from '../../bot/onboarding';
+import { ensureAnyAgent, ensureOnboarded } from '../../bot/onboarding';
 import { activeBots, loadBots } from '../../config/bots';
 import { printMigratedNote, refuseIfMigrated } from '../../core/vonvon-migration';
 import { printVonvonRecommendation } from '../../core/vonvon-notice';
-import { getServiceAdapter, type ServiceStatus } from '../../service/adapter';
+import { backgroundServiceAvailability, getServiceAdapter, type ServiceStatus } from '../../service/adapter';
 import { readWebConsole, type WebConsoleRecord } from '../../web/discovery';
 
 /**
@@ -19,18 +19,31 @@ import { readWebConsole, type WebConsoleRecord } from '../../web/discovery';
 export async function runStart(): Promise<void> {
   // bot 已经迁到 Vonvon Bot 就不装服务、不进向导：先看标记，其余什么都不碰。
   if (refuseIfMigrated('start')) return;
+
+  if (!(await ensureAnyAgent())) {
+    process.exitCode = 1;
+    return;
+  }
+  const service = backgroundServiceAvailability();
+  if (!service.available) {
+    console.error(`✗ 启动前检查失败：${service.hint ?? `当前平台不支持后台服务（${service.platformName ?? process.platform}）`}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`\n✅ 后台服务环境：${service.platformName}`);
+
   const active = activeBots(await loadBots());
 
   if (active.length === 0) {
     // 零 bot + 非交互（典型：codex/claude 帮用户跑 `start`，没 TTY 没法终端扫码）→ 不在
     // 前台扫码，直接装服务。服务体跑 `run`，零 bot 会进「引导控制台」（见 runRun），用户
-    // 在浏览器里扫码创建第一个机器人，建完重启即上线。这是「一句话安装」的关键：一条命令
+    // 在浏览器里扫码创建第一个机器人，supervisor 会在原进程里即时拉起。这是「一句话安装」的关键：一条命令
     // 起好后台 + Web，把「创建机器人」整体搬进浏览器。
     if (!process.stdout.isTTY) {
       const status = await getServiceAdapter().install();
       console.log('✓ 后台服务已安装并启动（还没有机器人 → 已进入「引导控制台」模式）。');
       console.log('  下一步：运行 `feishu-codex-bridge web` 获取控制台登录链接，在浏览器里扫码创建第一个机器人。');
-      console.log('  （建完机器人后它会自动成为活跃 bot，重启服务即上线。）');
+      console.log('  （建完机器人后它会自动成为活跃 bot，并立即启动长连接。）');
       printStatus(status);
       printVonvonRecommendation();
       return;

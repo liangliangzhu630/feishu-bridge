@@ -14,10 +14,10 @@ import {
   type EventDiagnosis,
 } from '../utils/event-diagnosis';
 import { buildScopeGrantUrl, buildEventConfigUrl, labelScope } from '../config/scopes';
-import { detectAgents } from '../agent';
 import { log } from '../core/logger';
 import { useBotDir } from '../config/paths';
 import { ensureRegistry, addBot, currentBot, findBot, loadBots, uniqueName, type BotEntry } from '../config/bots';
+import { getStartupPreflight, printStartupPreflight } from '../startup/preflight';
 
 export interface OnboardResult {
   cfg: AppConfig;
@@ -28,25 +28,11 @@ export interface OnboardResult {
   events?: EventDiagnosis;
 }
 
-/**
- * Verify the agent backend (codex) is runnable。探 codex agent（detectAgents），
- * 可用即放行；不可用时**仍只告警不阻塞**（与缺权限策略一致——零交互纯告知，因为
- * 要同时支持人 + codex 安装/升级），让用户装好 codex 后再用。
- *
- * 返回 true 始终放行（不再拒启）。布尔仍保留给调用方签名（早期返回点用得到）。
- */
+/** Discover local agents and validate the Node runtime before onboarding. */
 export async function ensureAnyAgent(): Promise<boolean> {
-  const agents = await detectAgents().catch(() => []);
-  const anyAvailable = agents.some((a) => a.backends.some((b) => b.available));
-  if (anyAvailable) return true;
-  // 都无：告警但不阻塞。
-  const rule = '-'.repeat(64);
-  console.error(`\n${rule}`);
-  console.error('⚠️  未检测到可用的 codex 后端——仍会启动，但群里发消息会报后端不可用。');
-  console.error('   装上 codex：npm i -g @openai/codex，然后 codex login');
-  console.error('   装好后用 `feishu-codex-bridge doctor` 自检。');
-  console.error(`${rule}\n`);
-  return true;
+  const preflight = await getStartupPreflight();
+  printStartupPreflight(preflight);
+  return preflight.nodeOk;
 }
 
 /** @deprecated 旧名，保留兼容 `bot init` 调用点；语义已是 ensureAnyAgent（任一 agent 可用即放行，都无也不阻塞）。 */
@@ -73,7 +59,7 @@ export async function ensureOnboarded(
   opts: { allowCreate?: boolean; bot?: string } = {},
 ): Promise<OnboardResult | null> {
   // 任一 agent 可用即放行；都无也只告警不阻塞（Web 引导下载）—— 永远 true。
-  await ensureAnyAgent();
+  if (!(await ensureAnyAgent())) return null;
 
   const reg = await ensureRegistry();
   const entry = opts.bot ? findBot(reg, opts.bot) : currentBot(reg);
@@ -121,14 +107,27 @@ export async function registerNewBot(desiredName?: string): Promise<OnboardResul
   }
 
   const choices = visibleCatalog();
+  const preflight = await getStartupPreflight();
+  const defaultChoice = choices.find((entry) => entry.id === preflight.defaultBackend) ?? choices[0];
+  if (!defaultChoice) {
+    console.error('✗ 当前没有可配置的 Agent 后端。');
+    return null;
+  }
+  const availableBackendIds = new Set(
+    preflight.backends.filter((backend) => backend.available).map((backend) => backend.id),
+  );
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   let defaultProjectBackend: string;
   try {
-    console.log('选择机器人的默认 Agent。首次接入后，新建项目默认完全访问并允许联网。');
-    choices.forEach((entry, index) => console.log(index + 1, entry.displayName, entry.blurb));
+    console.log('选择机器人的默认 Agent。已检测到运行时的后端会优先作为回车默认项；新建项目默认完全访问并允许联网。');
+    choices.forEach((entry, index) => {
+      const state = availableBackendIds.has(entry.id) ? '已检测' : '未检测到';
+      const selected = entry.id === defaultChoice.id ? '（回车默认）' : '';
+      console.log(index + 1, `${entry.displayName} · ${state}${selected}`, entry.blurb);
+    });
     while (true) {
-      const answer = await terminal.question('输入编号，回车默认 Codex：');
-      const choice = choices[Number(answer.trim() || '1') - 1];
+      const answer = await terminal.question(`输入编号，回车默认 ${defaultChoice.displayName}：`);
+      const choice = answer.trim() ? choices[Number(answer.trim()) - 1] : defaultChoice;
       if (choice) {
         defaultProjectBackend = choice.id;
         break;

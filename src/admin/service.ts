@@ -19,7 +19,7 @@ import {
   effectiveMode,
   listProjectsIn,
 } from '../project/registry';
-import { listSessionsIn } from '../bot/session-store';
+import { listSessionsIn, type SessionRecord } from '../bot/session-store';
 import { loadConfig } from '../config/store';
 import { resolveAppSecret } from '../config/secret-resolver';
 import { diagnoseEventSubscription, type EventDiagnosis } from '../utils/event-diagnosis';
@@ -50,7 +50,7 @@ import {
   type InstallProgress,
 } from '../agent';
 import type { BackendDepState, BackendProbe, PermissionMode } from '../agent/types';
-import { readRecentLogs } from '../core/logger';
+import { log, readRecentLogs } from '../core/logger';
 import { getServiceAdapter } from '../service/adapter';
 import {
   checkUpdate as checkUpdateImpl,
@@ -85,8 +85,8 @@ import type { AdminWriteOp } from './ops';
  *     perform*）：同样的校验、同样的会话驱逐、同样的落盘——双端行为零漂移。
  *
  * 【进程形态】写操作必须在持有该 bot registry/LIVE 会话的进程内执行：
- *   - 单 bot inline `run`：daemon 进程内直接调 Orchestrator.adminExecute。
- *   - 多 bot supervisor：经 IPC（admin/ipc.ts）转发给对应 bot 子进程执行。
+ *   - 托管在 daemon 里的 bot：直接调 Orchestrator.adminExecute。
+ *   - 独立 bot 进程：经 IPC（admin/ipc.ts）转发给对应子进程执行。
  *   - 独立预览进程（`web` 命令、daemon 未跑）：无 executeWrite → 写抛
  *     {@link NotWiredYetError}（HTTP 501，只读预览）。
  *
@@ -259,6 +259,8 @@ export interface AdminBot {
   tenant: 'feishu' | 'lark';
   botName?: string;
   defaultAgentName?: string;
+  /** Model shown alongside the default Agent based on local session or backend data. */
+  modelName?: string;
   /** run/start 会带起它（bot use 的多选活跃集） */
   active: boolean;
   /** bots.json 的 current（单 bot 代码路径的主 bot） */
@@ -459,13 +461,8 @@ export interface AdminServiceDeps {
   /** 卸载执行器（rm 用户私装目录里的包 + 清 package.json 条目）。daemon 进程注入
    * {@link uninstallBackendDep}；只读预览不注入 → uninstallBackend 抛 NotWiredYetError。 */
   uninstallBackend?: (pkg: string) => Promise<boolean>;
-  /**
-   * 扫码注册成功后的回调（可选）。注册完写盘后立即调用，让调用方做进程级热更新：
-   * - 单 bot 模式：重启当前进程，加载新 config（新 bot 立即可用）
-   * - supervisor 模式：将新 bot 加入活跃集并派生子进程
-   * 不注入 = 不执行额外操作（用户需手动重启 daemon 后新 bot 才生效）。
-   */
-  postRegister?: () => void;
+  /** 扫码注册成功后的回调（可选）。注册表和密钥落盘后立即调用，启动新 bot 子进程。 */
+  postRegister?: (appId: string) => void | Promise<void>;
 }
 
 /**
@@ -474,6 +471,8 @@ export interface AdminServiceDeps {
  * 不自己解析 JSON；不碰全局 currentBotDir）；写路径与实时状态由 deps 注入。
  */
 export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
+  const botModelCache = new Map<string, { key: string; expiresAt: number; result: Promise<string | undefined> }>();
+
   async function projectsWithCounts(botId: string): Promise<AdminProject[]> {
     const files = botPaths(botId);
     const projects = await listProjectsIn(files.projectsFile);
@@ -526,13 +525,40 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
     return live ?? lockFileRunState(botId);
   }
 
+  async function botModelName(botId: string, backend: string, sessions: SessionRecord[]): Promise<string | undefined> {
+    if (!catalogById(backend)) return undefined;
+    let latest: SessionRecord | undefined;
+    for (const session of sessions) {
+      if (session.backend === backend && (!latest || session.updatedAt >= latest.updatedAt)) latest = session;
+    }
+
+    const key = JSON.stringify([backend, latest?.sessionId, latest?.cwd, latest?.updatedAt, latest?.model]);
+    const cached = botModelCache.get(botId);
+    if (cached?.key === key && cached.expiresAt > Date.now()) return cached.result;
+
+    // Share reads between status requests. A newly updated session invalidates the cache immediately.
+    const agent = createBackend(backend);
+    const result = agent.readModelName ? agent.readModelName(latest).catch(() => undefined) : Promise.resolve(latest?.model);
+    const display = result.then((model) => typeof model === 'string' ? model.trim() || undefined : undefined);
+    botModelCache.set(botId, { key, expiresAt: Date.now() + 15_000, result: display });
+    return display;
+  }
+
   /** config 损坏/缺失不能拖垮整个 /api/state；按 schema 的安全默认值降级。 */
   async function botListPreferences(botId: string) {
-    const config = (await loadConfig(botPaths(botId).configFile).catch(() => undefined)) ?? {};
+    const files = botPaths(botId);
+    const [savedConfig, sessions] = await Promise.all([
+      loadConfig(files.configFile).catch(() => undefined),
+      listSessionsIn(files.sessionsFile).catch(() => []),
+    ]);
+    const config = savedConfig ?? {};
     const configuredBackend = config.preferences?.defaultProjectBackend;
-    const backend = typeof configuredBackend === 'string' && configuredBackend ? configuredBackend : DEFAULT_BACKEND_ID;
+    const backend = typeof configuredBackend === 'string' && configuredBackend
+      ? configuredBackend
+      : await effectiveDefaultBackend().catch(() => DEFAULT_BACKEND_ID);
     return {
       defaultAgentName: catalogById(backend)?.displayName ?? backend,
+      modelName: await botModelName(botId, backend, sessions).catch(() => undefined),
       completionReminder: getCompletionReminderConfig(config as AppConfig),
     };
   }
@@ -765,9 +791,13 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
           r.code === 'credential_rejected' ? 'credential_rejected' : r.code === 'persist_failed' ? 'persist_failed' : 'unknown';
         return { ok: false, code, reason: r.reason };
       }
-      // 注册成功：通知调用方做进程级热更新（单 bot 模式重启进程 / supervisor 模式派生子进程），
-      // 让新 bot 立即可用，无需手动重启 daemon。
-      deps.postRegister?.();
+      // 注册成功：通知当前 daemon 即时启动新 bot。进程启动失败不回滚凭据和注册表；
+      // 由运行时记录错误，诊断页仍能显示已成功创建的应用。
+      try {
+        await deps.postRegister?.(r.appId);
+      } catch (err) {
+        log.fail('admin', err, { phase: 'post-register', appId: r.appId });
+      }
       return {
         ok: true,
         appId: r.appId,
@@ -1026,7 +1056,7 @@ async function catalogEntryStatus(
     version: probe?.version ?? null,
     installedVersion: entry.dep.pkg ? installedBackendVersion(entry.dep.pkg) : null,
     canUninstall: isInstallable(entry) && isBackendInstalledInUserDir(entry),
-    hint: ok ? undefined : (probe?.hint ?? entry.dep.detectHint),
+    hint: probe?.hint ?? (!ok ? entry.dep.detectHint : undefined),
     isDefault: entry.id === defaultBackend,
     supportedModes: entry.supportedModes,
   };
@@ -1034,6 +1064,7 @@ async function catalogEntryStatus(
 
 /** 与 DM 🧠 后端检测卡同源：按注册表动态探测全部后端，绝不硬编码列表；绝不抛错。 */
 async function probeAllBackends(): Promise<AdminBackendStatus[]> {
+  const defaultBackend = await effectiveDefaultBackend({ force: true }).catch(() => DEFAULT_BACKEND_ID);
   // 只探**用户可见**后端（visibleCatalog 过滤 hidden 闸）：与 listBackendCatalog /
   // host.doctorBackends 同口径，走 visibleCatalog 单一过滤源。
   return Promise.all(
@@ -1046,8 +1077,8 @@ async function probeAllBackends(): Promise<AdminBackendStatus[]> {
         ok: probe?.ok === true,
         version: probe?.version ?? null,
         location: probe?.location,
-        hint: probe?.ok ? undefined : (probe?.hint ?? '环境探测失败（未安装、未登录或探测超时）'),
-        isDefault: id === DEFAULT_BACKEND_ID,
+        hint: probe?.hint ?? (probe?.ok ? undefined : '环境探测失败（未安装、未登录或探测超时）'),
+        isDefault: id === defaultBackend,
       };
     }),
   );

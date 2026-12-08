@@ -12,6 +12,15 @@ import {
 } from '../src/admin/service';
 import { AdminWriteError, type AdminWriteOp } from '../src/admin/ops';
 
+// Defaults in these fixtures must not depend on which Agents the host has installed.
+vi.mock('../src/agent/backend-registry', async (original) => ({
+  ...await original<typeof import('../src/agent/backend-registry')>(),
+  createBackend: (id: string) => ({
+    doctor: async () => ({ ok: false, version: null }),
+    readModelName: id === 'dsh-acp' ? async () => 'deepseek-test-model' : undefined,
+  }),
+}));
+
 // 把整个 ~/.feishu-codex-bridge 指到临时目录，绝不碰真实用户数据。fixture 通过
 // bots/registry/session-store 模块的导出写入（useBotDir 切目录后写）——服务层读
 // 到的就是真实落盘格式；服务层自身只走 botPaths 显式路径，不再 useBotDir。
@@ -141,7 +150,9 @@ describe('createReadonlyAdminService · 只读方法（显式路径，不碰全�
     expect(a.active).toBe(true);
     expect(a.botName).toBe('阿尔法');
     expect(a.defaultAgentName).toBe('DeepSeek Harness');
+    expect(a.modelName).toBe('deepseek-test-model');
     expect(b.defaultAgentName).toBe('Codex');
+    expect(b.modelName).toBeUndefined();
     expect(a.completionReminder).toEqual({ mode: 'long', longTaskMinutes: 7 });
     expect(b.completionReminder).toEqual({ mode: 'failures', longTaskMinutes: 3 });
     expect(b.current).toBe(false);
@@ -150,6 +161,25 @@ describe('createReadonlyAdminService · 只读方法（显式路径，不碰全�
     expect(a.running).toBe(false);
     expect(b.running).toBe(false);
     expect(a.connection).toBeUndefined();
+  });
+
+  it('listBots displays the latest session model for the default Agent', async () => {
+    const file = botPaths(BOT_B).sessionsFile;
+    const sessions = [
+      { backend: 'codex-appserver', model: 'codex-current', updatedAt: 20 },
+      { backend: 'claude-agent', model: 'claude-other-project', updatedAt: 30 },
+      { backend: 'codex-appserver', model: 'codex-old', updatedAt: 10 },
+    ];
+    const writeSessions = () => writeFileSync(file, JSON.stringify({ version: 3, sessions }), 'utf8');
+    try {
+      writeSessions();
+      expect((await service.listBots()).find(bot => bot.appId === BOT_B)?.modelName).toBe('codex-current');
+      sessions.push({ backend: 'codex-appserver', model: 'codex-new', updatedAt: 40 });
+      writeSessions();
+      expect((await service.listBots()).find(bot => bot.appId === BOT_B)?.modelName).toBe('codex-new');
+    } finally {
+      rmSync(file, { force: true });
+    }
   });
 
   it.each(['null', '{', '{"preferences":{"defaultProjectBackend":42}}'])(

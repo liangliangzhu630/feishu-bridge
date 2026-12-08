@@ -56,6 +56,11 @@ vi.mock('../src/config/paths', async () => {
   };
 });
 
+vi.mock('../src/agent/backend-registry', async (original) => ({
+  ...await original<typeof import('../src/agent/backend-registry')>(),
+  createBackend: () => ({ doctor: async () => ({ ok: false, version: null }) }),
+}));
+
 // service 适配器：daemon 状态聚合的输入，固定 mock（绝不碰真 launchctl）。
 const statusMock = vi.fn();
 vi.mock('../src/service/adapter', () => ({

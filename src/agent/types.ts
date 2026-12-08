@@ -371,7 +371,7 @@ export interface BackendProbe {
   version: string | null;
   /** where the runtime was found (binary path / package name) */
   location?: string;
-  /** actionable install/login pointer when !ok */
+  /** remediation when unavailable, or a readiness/auth note when available */
   hint?: string;
   /** 本后端依赖能否在 Web 一键按需下载（npm-ondemand 且当前未装 → true）。
    * 区分「未安装·点下载」(true) 与「登录失败/外部缺失·去手动处理」(false/undefined)。 */
@@ -419,6 +419,8 @@ export interface AgentBackend {
    * 事件循环——见 DM.doctor）。 */
   doctor(opts?: { force?: boolean }): Promise<BackendProbe>;
   listModels(): Promise<ModelInfo[]>;
+  /** Model name from local session metadata or backend configuration. This must not start an agent. */
+  readModelName?(session?: Pick<ResumeThreadOptions, 'cwd' | 'sessionId' | 'model'>): Promise<string | undefined>;
   /** recent codex threads under `cwd`, newest first (for resume picker) */
   listThreads(cwd: string, limit?: number): Promise<ThreadSummary[]>;
   /**

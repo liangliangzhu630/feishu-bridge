@@ -23,6 +23,17 @@
         <el-table-column prop="defaultAgentName" label="默认 Agent" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">{{ row.defaultAgentName || '—' }}</template>
         </el-table-column>
+        <el-table-column prop="modelName" label="当前模型" min-width="170" show-overflow-tooltip>
+          <template #header>
+            <el-tooltip content="显示默认 Agent 最近会话的模型，Harness 显示本机配置的模型。" placement="top">
+              <span>当前模型</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <span v-if="row.modelName">{{ row.modelName }}</span>
+            <span v-else class="text-gray">—</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="appId" label="App ID" width="180" show-overflow-tooltip />
         <el-table-column label="租户" width="80" align="center">
           <template #default="{ row }">
@@ -85,9 +96,13 @@
             <div class="backend-card-header">
               <span class="backend-card-name">{{ be.displayName }}</span>
               <el-tag v-if="be.isDefault" size="small" type="primary">默认</el-tag>
+              <el-tag v-if="be.depState === 'installed'" size="small" type="success">已检测</el-tag>
+              <el-tag v-else-if="be.installable" size="small" type="warning">需下载</el-tag>
+              <el-tag v-else size="small" type="info">需安装</el-tag>
               <el-radio :model-value="be.id" :value="be.id" class="backend-radio" />
             </div>
             <p class="backend-card-desc">{{ be.blurb }}</p>
+            <p v-if="be.hint" class="backend-card-hint">{{ be.hint }}</p>
           </div>
         </div>
       </div>
@@ -227,7 +242,7 @@ function eventStateLabel(state: string): string {
 function getSetupStep(status: AdminSetupStatus): number {
   let step = 0
   if (status.credentials.ok) step++
-  if (status.connection.running) step++
+  if (status.connection.connection === 'connected') step++
   if (status.event.state === 'ok') step++
   if (!status.scopes.missingRequired?.length) step++
   return step
@@ -254,8 +269,8 @@ async function loadBackends() {
   try {
     const res = await listBackends()
     backends.value = res.entries
-    if (backends.value.length > 0 && !selectedBackend.value) {
-      selectedBackend.value = backends.value[0].id
+    if (backends.value.length > 0 && !backends.value.some(be => be.id === selectedBackend.value)) {
+      selectedBackend.value = res.defaultBackend || backends.value.find(be => be.isDefault)?.id || backends.value[0].id
     }
   } catch {
     // Default
@@ -371,7 +386,14 @@ watch([showSetupDialog, setupBot], ([open, bot], _previous, onCleanup) => {
   const refresh = async () => {
     try {
       const status = await getSetupStatus(bot.appId, signal)
-      if (!signal.aborted) setupStatus.value = status
+      if (signal.aborted) return
+      setupStatus.value = status
+      // 注册完成时，列表可能还显示启动中的上一份快照。
+      const row = bots.value.find(item => item.appId === bot.appId)
+      if (row) {
+        row.running = status.connection.running
+        row.connection = status.connection.connection
+      }
     } catch {
       if (!signal.aborted && setupStatus.value === null) {
         setupStatus.value = {
@@ -489,6 +511,13 @@ onUnmounted(() => {
   font-size: 12px;
   color: #909399;
   line-height: 1.6;
+}
+
+.backend-card-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #e6a23c;
+  line-height: 1.5;
 }
 
 .register-step-2 {

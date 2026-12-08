@@ -11,7 +11,7 @@ import { DEFAULT_BACKEND_ID, type PermissionMode } from './types';
  * catalog（设计 §3.5）。Web 后端页 / DM picker / doctor / 按需下载按钮全自动出现。
  */
 
-/** 底层 agent 家族（picker 按此分组；当前仅 Codex 组；string 为未来 agent 预留）。 */
+/** 底层 Agent 家族（picker 按此分组；新家族由 catalog 条目自动发现）。 */
 export type AgentFamily = 'codex' | 'claude' | (string & {});
 
 /** 后端进程的接入方式（仅描述/分组用，不参与运行路由）。 */
@@ -23,8 +23,8 @@ export type BackendAccess = 'app-server' | 'sdk' | 'acp';
  *   'npm-ondemand'  npm 包，按需装到用户私装目录（库类 / bin 类两形态）。
  *                   **唯一可一键下载的类型。** 库类（无 binName）走 import + require.resolve；
  *                   bin 类（有 binName）被 spawn、走 node_modules/.bin 路径（见 backend-loader）。
- *                   当前内置后端均非此类（codex 是 external-cli），保留以备将来挂新后端。
- *   'npm-external'  外部 npm 包，用户自管（当前内置后端无此类，保留给未来不便按需装的包）。
+ *                   当前 Claude SDK 属于此类。
+ *   'npm-external'  外部 npm 包，用户自管（保留给未来不便按需装的包）。
  */
 export type DepKind = 'external-cli' | 'npm-ondemand' | 'npm-external';
 
@@ -60,6 +60,8 @@ export interface BackendCatalogEntry {
   supportedModes?: readonly PermissionMode[];
   /** picker 副标题（一句话接入说明）。 */
   blurb?: string;
+  /** 自动选择默认后端时的优先级；未设置的后端只会被发现，不会自动接管项目。 */
+  autoSelectPriority?: number;
   /**
    * 「用户不可见」闸（通用机制：把尚未就绪的后端先对用户全隐藏；当前无隐藏后端，
    * 保留以备将来挂新后端）。
@@ -87,6 +89,7 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     agentFamily: 'codex',
     displayName: 'Codex',
     access: 'app-server',
+    autoSelectPriority: 100,
     dep: {
       kind: 'external-cli',
       pkg: 'codex',
@@ -101,6 +104,7 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     agentFamily: 'deepseek',
     displayName: 'DeepSeek Harness',
     access: 'acp',
+    autoSelectPriority: 60,
     dep: {
       kind: 'external-cli',
       pkg: 'dsh',
@@ -115,6 +119,7 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     agentFamily: 'claude',
     displayName: 'Claude',
     access: 'sdk',
+    autoSelectPriority: 80,
     dep: {
       // SDK 是桥的硬依赖（随桥内置），isBackendDepInstalled 路径①经 bridge 自身
       // node_modules 的 require.resolve 恒命中 → 在 picker 里始终判为「已装」可选。

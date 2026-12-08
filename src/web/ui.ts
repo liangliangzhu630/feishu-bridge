@@ -1390,6 +1390,12 @@ ${UI_PURE_JS}
       head.appendChild(el('span', 'tag', b.tenant === 'lark' ? 'Lark' : '飞书'));
       head.appendChild(el('span', 'tag', b.appId));
       if (b.current) head.appendChild(el('span', 'tag blue', '主'));
+      if (b.defaultAgentName) head.appendChild(el('span', 'tag', b.defaultAgentName));
+      if (b.modelName) {
+        var model = el('span', 'tag', b.modelName);
+        model.title = '当前模型';
+        head.appendChild(model);
+      }
       grow.appendChild(head);
       grow.appendChild(el('div', 'note',
         (b.running ? '运行中' + (b.pid ? ' · pid ' + b.pid : '') : '未在运行') +
@@ -2009,8 +2015,6 @@ ${UI_PURE_JS}
   var wizBotId = null;
   var wizPoll = null;       // setup-status 轮询定时器
   var wizSetup = null;
-  var wizAutoEnabled = false;    // 新 bot 是否已自动加入活跃集（一次性）
-  var wizRestartPrompted = false; // 完成步是否已弹过「重启拉起」确认（一次性）
 
   // 添加机器人是写操作：Feishu Bridge 没在跑时控制台为只读，不能加（与「没启动只读」一致）。
   // 没在跑就引导先启动，而不是打开向导让用户扫码后再被 501 挡回。
@@ -2031,7 +2035,6 @@ ${UI_PURE_JS}
   function openWizard() {
     wizBackend = '';
     wizStep = 0; wizBotId = null; wizSetup = null;
-    wizAutoEnabled = false; wizRestartPrompted = false;
     stopWizPoll();
     $('wizMask').classList.add('open');
     renderWizard();
@@ -2040,6 +2043,7 @@ ${UI_PURE_JS}
   function closeWizard() {
     BridgeUI.closeWizardStep();
     stopWizPoll();
+    wizBotId = null;
     $('wizMask').classList.remove('open');
     loadState();
   }
@@ -2097,21 +2101,14 @@ ${UI_PURE_JS}
   function startWizPoll() { stopWizPoll(); pollWizSetup(); wizPoll = setInterval(pollWizSetup, 5000); }
   function pollWizSetup() {
     if (!wizBotId) return;
-    // 新 bot 默认就加入活跃集——用户不必手动点按钮 / 跑 bot use。一次性；失败下周期重试。
-    // 真正「拉起上线」要重启 Feishu Bridge，那一步留到「完成」时弹窗确认（重启会短暂
-    // 影响其它在线 bot，所以不静默重启）。
-    if (!wizAutoEnabled) {
-      wizAutoEnabled = true;
-      fetch('/api/bots/' + encodeURIComponent(wizBotId), {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: true }),
-      }).catch(function () { wizAutoEnabled = false; });
-    }
-    fetch('/api/bots/' + encodeURIComponent(wizBotId) + '/setup-status')
-      .then(function (r) { return r.json(); })
+    var id = wizBotId;
+    fetch('/api/bots/' + encodeURIComponent(id) + '/setup-status')
+      .then(function (r) { if (r.ok) return r.json(); })
       .then(function (s) {
+        if (!s || id !== wizBotId) return;
         wizSetup = s;
         if (wizStep === 2) renderWizChecklist();
+        else if (wizStep === 3) renderWizDone();
       })
       .catch(function () { /* 下个周期重试 */ });
   }
@@ -2160,8 +2157,6 @@ ${UI_PURE_JS}
         w.appendChild(checkItem('⚠️', '缺 ' + miss.length + ' 项必需权限', miss.join('、'), grant));
       }
     }
-    // 「加入活跃集 + 拉起上线」全程静默：新 bot 已在 pollWizSetup 自动加入活跃集，真正拉起
-    // 靠最后一步「完成」弹窗确认重启——这里不再显示「待拉起上线」之类的中间态项。
     appendEventDiagnosis(w, s.event, s.eventConfigUrl);
     w.appendChild(wizChecklistActions());
   }
@@ -2173,7 +2168,7 @@ ${UI_PURE_JS}
     actions.appendChild(back);
     actions.appendChild(el('div', 'grow'));
     var next = el('button', 'btn primary', '下一步');
-    next.onclick = function () { wizStep = 3; stopWizPoll(); renderWizard(); };
+    next.onclick = function () { wizStep = 3; renderWizard(); };
     actions.appendChild(next);
     return actions;
   }
@@ -2196,25 +2191,25 @@ ${UI_PURE_JS}
   function renderWizDone() {
     var w = $('wizBody');
     w.textContent = '';
-    w.appendChild(el('h3', null, '🎉 接入完成'));
+    w.appendChild(el('h3', null, '机器人已注册'));
     w.appendChild(wizStepBar(3));
     var who = (wizSetup && wizSetup.botName) || wizBotId || '';
-    // 到这一步只剩一件事：重启 Feishu Bridge 让新 bot 上线。不再堆「新建项目/拉群/@」那套
-    // 引导（那会让人以为得先做完才能继续）。重启入口**只此一处**：主按钮「重启使其上线」；
-    // 想晚点再说就点「稍后再重启」。
-    w.appendChild(el('div', 'note', '机器人「' + who + '」已加入活跃集。最后一步：重启 Feishu Bridge 让它上线（约数秒，其它在线机器人会短暂断连后自动重连）。'));
+    w.appendChild(el('div', 'note', '机器人「' + who + '」已加入活跃集。'));
+    var connection = wizSetup && wizSetup.connection;
+    var connected = connection && connection.connection === 'connected';
+    w.appendChild(checkItem(
+      connected ? '✓' : 'spin',
+      '长连接',
+      connected ? '已连接' : '等待机器人连接飞书…'
+    ));
     var openRow = el('div'); openRow.style.margin = '4px 0 12px';
     openRow.appendChild(openBotBtn(wizBotId, wizSetup && wizSetup.tenant, '🔗 在飞书中打开机器人'));
     w.appendChild(openRow);
     var gotoBot = function () { var id = wizBotId; closeWizard(); if (id) go({ tab: 'bot', botId: id }); };
     var actions = el('div', 'actions');
-    var later = el('button', 'btn', '稍后再重启');
-    later.onclick = gotoBot;
-    actions.appendChild(later);
-    actions.appendChild(el('div', 'grow'));
-    var restart = el('button', 'btn primary', '🔁 重启使其上线');
-    restart.onclick = function () { postAction('/api/daemon/restart', '重启'); gotoBot(); };
-    actions.appendChild(restart);
+    var view = el('button', 'btn primary', '查看机器人');
+    view.onclick = gotoBot;
+    actions.appendChild(view);
     w.appendChild(actions);
   }
 

@@ -12,54 +12,35 @@
 
 🌐 **官网：<https://vonvon.bot>**
 
-> 把飞书 / Lark 桥接到你本机的 [Codex](https://github.com/openai/codex) 或 [Claude Code](https://www.anthropic.com/claude-code)，在群里 @ 机器人就能让它在指定项目目录里干活，结果以流式 Markdown 卡片实时回到群里。
+> 把飞书 / Lark 桥接到本机的 [Codex](https://github.com/openai/codex)、[Claude Code](https://www.anthropic.com/claude-code) 或 DeepSeek Harness。在群里 @ 机器人，或由管理员发起私聊任务，结果通过流式 Markdown 卡片返回。
 >
-> **项目 = 群 = 固定工作目录（cwd）**，**话题（thread）= 一个会话（session）**。
-
-一句话：你在飞书群里发「帮我加个登录接口」，机器人就在这个群绑定的代码目录里跑 Codex / Claude，边跑边把推理、命令、改动、结果更新到一张卡片上；点 ⏹ 可随时终止。
+> 每个项目绑定一个工作目录。多话题群按话题划分会话，单会话群和管理员私聊各使用一条连续会话。
 
 > 🎀 **想先看它在飞书里长啥样、能干嘛？** 看这篇图文介绍 👉 [《让 Codex 当你飞书里的同事》](https://my.feishu.cn/docx/AFKNdf4QaooL5OxSR8bc5H7vn7b)
 
 ```
-飞书群消息 ──长连接──▶ bridge ──▶ Codex app-server / Claude Agent SDK（每会话一独立后端）
-   ▲                      │
-   └─── 流式 Markdown 卡片 ◀┘
+飞书群聊 / 私聊 ──长连接──▶ Bridge ──▶ Codex / Claude / DeepSeek Harness
+       ▲                     │
+       └── 流式 Markdown 卡片 ◀┘
 ```
 
 ---
 
 ## ⚡ 安装
 
-两步打开本机网页控制台。装好 Bridge、打开控制台，再在页面里启动后台服务、添加第一个 Bridge 机器人。
+需要 **Node.js 20 或更高版本**、一个能创建飞书或 Lark 机器人的账号，以及至少一个已安装并完成认证或模型配置的 [Agent 后端](#agent-后端)。以下命令安装 npm 上已发布的版本。要运行当前仓库的代码，请按 [源码运行与开发](#源码运行与开发) 操作。
 
 ```bash
-# 1. 全局安装 Bridge
 npm i -g @modelzen/feishu-codex-bridge
-
-# 2. 打开本机网页控制台
-# 启动服务、添加好机器人后，这条前台命令即可 Ctrl+C 关闭
 feishu-codex-bridge web
 ```
 
-不想自己敲？把下面这段发给 **Codex / Claude** 等 AI agent，让它替你装好并跑起来：
+1. 打开命令打印的本机控制台链接。若页面处于只读预览，点击「启动」，等待页面跳转到后台服务的控制台。
+2. 点击「添加机器人」，选择该机器人的默认 Agent，然后用飞书或 Lark 扫码确认创建。扫码账号成为机器人的所有者和管理员，新机器人会加入启用列表。
+3. 根据接入检测补齐权限和事件订阅，并在飞书开放平台发布应用版本。新机器人会在当前 Bridge 中立即启动长连接。
+4. 给机器人私聊发送一条测试任务。发送 `菜单` 或 `menu` 可打开项目管理菜单。后台服务运行后，可以关闭启动只读预览的终端命令。
 
-```text
-帮我在这台电脑上安装并跑起来 feishu-codex-bridge：
-
-1) 先 node -v 确认有 Node.js(≥18)，没有就先装好；
-2) 再 codex --version 确认已经安装了 codex CLI，没有就先装好；
-3) 全局安装：
-   npm i -g @modelzen/feishu-codex-bridge
-4) 前台运行，打开本机 Web 控制台：
-   feishu-codex-bridge web
-   它一启动会打印一个 http://127.0.0.1:xxxx/?token=... 的链接。
-5) 把那个链接发给我；
-6) 然后用文字告诉我接下来怎么做：
-   - 我在浏览器打开这个链接；
-   - 点页面上的「启动」按钮，把后台服务跑起来；
-   - 启动后页面会自动进入可写控制台，在里面扫码添加我的第一个飞书机器人；
-   - 成功创建机器人后，前台那条 feishu-codex-bridge web 就可以 Ctrl+C 关掉，不影响后台服务。
-```
+也可以用 `feishu-codex-bridge bot init [名称]` 在终端选择 Agent 并扫码，再运行 `feishu-codex-bridge run` 前台连接。
 
 ### 三分钟，看它入职你的飞书
 
@@ -71,57 +52,76 @@ feishu-codex-bridge web
 
 ## ✨ 特性
 
-- **群 = 项目，话题 = 会话**：每个群绑定一个本地目录；群里 @ 机器人就在该目录跑 agent。对某条消息开话题 = 一条独立连续会话（自动 resume）。
-- **两种后端**：**Codex**（能力最全：goal / steer / compact / resume + 真沙箱只读档）或 **Claude Code**（SDK 内置、复用本机登录、能力较精简）。建项目时按需选，同一台机可混用。
+- **项目和会话**：群绑定指定本地目录，多话题群可并行处理独立任务。管理员可以直接私聊交代任务。
 - **流式卡片**：思考摘要、进度和工具按时间顺序展示，连续工具分组折叠，展开后查看完整命令。卡片接近容量限制时先省略大段工具输出并保留操作；极端长度下显示明确的省略数量。运行中显示耗时，完成后收起过程、突出回答。⏹ 随时终止，卡死有 watchdog 自动回收。
 - **运行中补充要求**：使用引导（steer）时，消息确认接收后创建新输出卡片，旧卡保留此前内容，后续输出在新卡继续；同一个 agent turn 持续执行。排队模式及不支持 steer 的后端仍在下一轮处理。[行为与验收说明](docs/testing/run-card-steer.md)。
-- **免 @ + 自主目标**：话题 / 单会话群里可直接说话不必每次 @；`/goal <目标>` 让它自主多轮干到完成。
-- **多模态**：消息里直接发图片（读图）、发文件附件（下载到本地交给 agent 打开分析）。
+- **免 @ + 自主目标**：已启用免 @ 的单会话群和项目话题可直接发任务。支持目标能力的后端可通过 `/goal <目标>` 自主执行。
+- **附件**：文件附件可下载到本机交给 Agent 分析。图片输入取决于后端，DeepSeek Harness 当前接收文本和本地文件路径。
 - **按需获取本地文件**：把正常回答里的本地文件引用原地替换为蓝色交互文字，保留文件名/路径、前后说明和顺序，不追加文末文件区或独立按钮。首次点击由 bridge 发送原文件附件到当前会话，不启动 agent、不导入在线文档；发送中防连点，成功后各处同文件入口都定位已发送消息，发送记录跨重启保存。支持 Markdown 链接、绝对路径、反引号路径/文件名（含空格）及 Codex 文件引用；每轮最多 10 处交互入口，单文件不超过 30 MB。获取时检查任务发起人/管理员身份、当前项目权限和文件变化。[识别规则与测试步骤](docs/testing/local-file-access.md)。
 - **☕ 咖啡一下（反向桥）**：离开电脑时，把你本机正在跑的 Claude Code / Codex CLI 的「需要审批 / 提问 / 任务完成」接管到飞书私聊 —— 在手机上点确认 / 回答它就继续，机器保持不睡。
 - **文档评论回复**：在飞书云文档（doc / docx / sheet / bitable 多维表格，含 wiki）的评论里 @ 机器人，它读评论、跑 agent、把答案回到同一条评论线程。
-- **双控制台**：私聊机器人弹交互菜单（新建项目 / 设置 / 用量 / 诊断 / 重连）；网页控制台还能管后台服务、看实时日志、扫码加机器人。
+- **管理入口**：飞书私聊发送 `菜单` 可管理项目、查看用量和诊断。内嵌 Web 控制台可管理多机器人、查看实时日志和控制后台服务。
 - **多飞书机器人**：一台机器注册多个机器人、可同时连接，各自项目 / 会话独立。
-- **三档权限沙箱**：每个项目可设「只读 / 读写 / 完全访问」，由 OS 沙箱强制（macOS / 原生 Windows）。
-- **跨平台常驻**：macOS / Windows / Linux·WSL 均可注册成后台服务、开机或登录自启、崩溃自动拉起。
+- **跨平台后台运行**：macOS 使用 launchd，Linux / WSL 使用用户级 systemd，Windows 使用当前用户登录自启并在后台隐藏运行。Windows 进程异常退出后需手动重启，或等待下次登录。
+
+## Agent 后端
+
+| 后端 | 本机准备 | 任务能力 |
+| --- | --- | --- |
+| **Codex**（`codex-appserver`） | 安装 Codex CLI 并完成认证。可用 `codex --version` 检查，或通过 `CODEX_BIN` 指定可执行文件。 | 支持目标、引导补充、上下文压缩和历史会话恢复。 |
+| **Claude Code**（`claude-agent`） | 使用 Claude Agent SDK，复用本机 Claude 的认证配置。缺少 SDK 时可在内嵌控制台的「后端 Agent」页面安装。 | 支持历史会话恢复、上下文压缩和 `/goal`。运行中补充的消息排到下一轮。 |
+| **DeepSeek Harness**（`dsh-acp`） | 安装本机 `dsh` 并配置模型，或设置 `DSH_BIN` 指定可执行文件。Windows 也会尝试查找已安装的 Harness 桌面版 CLI。 | 使用 ACP 接收文本任务，可传本地文件路径。项目使用「完全访问」。 |
+
+注册时选择的默认 Agent 用于新建项目的预选和首次私聊建项目。新建群项目时也可以单独选择后端，已有项目按各自的配置执行。可在内嵌控制台的「后端 Agent」检查各后端的可用状态。
+
+启动前会检查 Node.js 版本、运行平台和本机各 Agent 后端。新建机器人时，已检测到的后端会优先作为默认选项；`doctor` 会列出缺少的组件、当前默认后端、飞书配置和事件订阅状态。部分后端的账号或模型配置会在首次任务时进一步确认。
 
 ---
 
 ## 💬 使用
 
-它有两个方向 —— 飞书群指挥本机 agent，和把本机 agent 接管到飞书。
+### 私聊发任务或打开菜单
 
-### A. 飞书群 → 本机 agent（主用法）
+管理员私聊机器人，发送普通文本即可发起任务。首次发任务时，Bridge 自动创建一个名为 `私聊-<chatId>` 的本地项目，后续消息继续同一会话。要管理项目或查看用量，请私聊发送 `菜单` 或 `menu`。Codex 用量卡可查看限额和重置时间，个人统计需要 ChatGPT 登录。
 
-- **建项目**：私聊机器人 → 控制台菜单「新建项目」→ 绑定一个本地目录 → **选后端（Codex / Claude）** → 机器人建好群、置顶命令说明、把你拉进去。
-- **两种群按场景选**：
-  - **👥 多话题群**：@ 机器人开话题，每个话题是一条**独立会话**（上下文隔离、可并行）。适合多人协作 / 一人并行多任务。
-  - **💬 单会话群**：整群就是**一条连续会话**、全程**免 @**。适合个人单线深入、像私聊一样直接聊。
-- **干活**：群里 @ 机器人（或话题内免 @）描述需求，流式卡片回结果；卡片上 ⏹ 随时终止当前轮。
-- **自主目标**：`/goal <目标>` 让它多轮自主执行到完成；运行卡上有 **⏹ 终止**（立刻停）和 **🎯 结束目标**（本轮跑完停）。
-- **斜杠命令**：`/model`、`/resume`、`/compact`、`/context` 等，按所选后端能力自适应裁剪（Claude 不显示它不支持的项）。
-- **发图 / 附件**：发图片读图、发文件（日志 / PDF / 代码）让 agent 打开分析。
-- **用量**：私聊「用量」看 5h / 7d 限额（剩余 % + 重置时间）与个人统计，一键生成可转发的**战绩分享卡**（数据来自 Codex 个人资料页，需 ChatGPT 登录）。
+### 新建项目群或绑定已有群
 
-### B. 本机 agent → 飞书（☕ 咖啡一下）
+- **新建项目群**：私聊发 `菜单`，选择「新建项目」，填写项目名和已有目录，或留空让 Bridge 创建目录，随后选择 Agent 和会话类型。机器人会建群并邀请你加入。
+- **已有群**：把机器人拉入群后，机器人管理员首次 @ 它发送任务时，支持只读档的默认后端可自动绑定为多话题项目。项目使用新建的本地目录，默认只读且关闭项目联网选项。要指定已有目录，或使用仅支持完全访问的后端，请用私聊收到的进群通知进入绑定表单。
+- **多话题群**：在群主区 @ 机器人发任务，它会开一条话题。话题之间会话独立，可以并行。免 @ 开启后，可在话题中继续发消息。
+- **单会话群**：整群共用一个会话。由 Bridge 新建的单会话群默认开启免 @，已有群绑定为单会话时默认需要 @。
+- **卡片与命令**：运行卡片支持终止任务。群里的 `/help` 可查看当前后端支持的 `/model`、`/resume`、`/compact`、`/context` 等命令。`/goal` 的实际执行方式取决于后端。
+
+### 把本机 Agent 接到飞书（☕ 咖啡一下）
 
 在本机用 Claude Code / Codex 干活、要离开电脑时开启「咖啡一下」：本机 agent 需要**审批 / 提问 / 报告完成**时，推到你的飞书私聊，你在手机上点一下就让它继续；机器保持不睡（屏幕可关、CPU 照跑），回到电脑自动交还终端。
+
+### 语音转文字
+
+在内嵌 Web 控制台选择机器人 → **语音转文字**，或在飞书私聊菜单进入 **设置 → 语音转文字**。开启后可检查权限并用内置短音频测试。缺少权限时，按提示授权并发布应用，再点「重新检测」。
+
+飞书语音识别支持 60 秒、20 MB 以内的语音。转写成功后，Agent 收到转写文字，回复卡片会保留一段可折叠的原文。识别不可用时，Bridge 会尽可能保留原语音附件。Windows 和 macOS 可直接解码 Ogg Opus。飞书免费版租户的限制见 [飞书 ASR 文档](https://open.feishu.cn/document/server-docs/ai/speech_to_text-v1/file_recognize?lang=zh-CN)。
 
 ---
 
 ## 🖥️ CLI 一览
 
-日常基本只用 `start`（起后台）和 `web`（开控制台），其余动作网页里都有按钮。
+日常可用 `start` 启动后台服务，再用 `web` 打开控制台。
 
 ```
-feishu-codex-bridge run [--bot <名>]            前台启动（没配置先扫码 init；Ctrl+C 优雅退出）
-feishu-codex-bridge start                       后台 daemon：装系统服务、开机/登录自启、崩溃自动拉起
+feishu-codex-bridge run [--bot <名>]            前台运行启用的机器人，或只运行指定机器人
+feishu-codex-bridge start                       安装并启动后台服务
 feishu-codex-bridge status|logs|restart|stop    daemon 生命周期（logs -f 跟随日志）
 feishu-codex-bridge update [--check]            更新到最新版（npm i -g）并自动重启 daemon
-feishu-codex-bridge web [--port <端口>]          打开本机网页控制台（默认端口 51847）
-feishu-codex-bridge bot init|list|use|rm        多机器人：扫码注册 / 列表 / 选要连接的 / 移除
-feishu-codex-bridge doctor                      本地自检：后端 / 登录 / 当前机器人
+feishu-codex-bridge web [--port <端口>]          打开本机控制台，可为只读预览指定端口
+feishu-codex-bridge bot init [名称]             选择默认 Agent 并扫码注册
+feishu-codex-bridge bot list                    查看已注册机器人
+feishu-codex-bridge bot use [名称...]           选择启动时同时连接的机器人
+feishu-codex-bridge bot rm <名称>               移除机器人
+feishu-codex-bridge doctor                      启动前自检：Node / Agent / 飞书机器人配置与事件订阅
 ```
+
+使用 `bot use` 修改启用列表后，后台运行用 `feishu-codex-bridge restart` 生效，前台运行则重新执行 `run`。在网页扫码新建的机器人会自动启动长连接。`bot use` 接受多个名称，每个机器人使用各自的进程和工作状态。
 
 > ⚠️ 后台服务必须**全局安装**（`npm i -g`），别用 npx —— 服务里硬编码了 CLI 路径，npx 临时缓存会被清理。前台 `run` 用 npx 没问题（单次进程）。
 
@@ -131,11 +131,11 @@ feishu-codex-bridge doctor                      本地自检：后端 / 登录 /
 
 ## ⚙️ 配置与数据
 
-所有本地状态都在 `~/.feishu-codex-bridge/`（机器人配置、项目 / 会话注册表、AES-256-GCM 加密的密钥库）。卸载时删掉这个目录即可清干净。
+Bridge 的本地状态位于 `~/.feishu-codex-bridge/`，包括机器人注册表、各机器人的配置和项目及会话记录、AES-256-GCM 加密的密钥库、日志与控制台 token。手动绑定的已有项目目录和 Agent 自己的会话存储位于各自的目录。
 
 ### 自定义空白项目目录（可选）
 
-「新建项目」时把**文件夹路径留空**，默认会创建到 `~/.feishu-codex-bridge/projects/<项目名>`。如需改到其他磁盘，可编辑诊断卡所显示的当前机器人 `config.json`（通常是 `~/.feishu-codex-bridge/bots/<appId>/config.json`），在已有 `preferences` 中加入：
+新建或绑定项目时把**文件夹路径留空**，默认会创建到 `~/.feishu-codex-bridge/projects/<项目名>`。自动创建的私聊项目和自动绑定的群也使用这个项目根目录。如需改到其他磁盘，可编辑对应机器人 `~/.feishu-codex-bridge/bots/<appId>/config.json`，在已有 `preferences` 中加入如下配置。
 
 ```json
 {
@@ -145,41 +145,59 @@ feishu-codex-bridge doctor                      本地自检：后端 / 登录 /
 }
 ```
 
-也支持绝对路径和 `~/code` 这类路径。请保留配置文件里的其他字段，修改后重启 bridge；该项只影响之后留空路径创建的空白项目，不会移动已有项目，也不影响手动填写的文件夹路径。
+也支持 `~/code` 这类路径。请保留配置文件里的其他字段，修改后重启 Bridge。设置适用于之后自动创建的目录，已绑定的路径继续按项目记录使用。
+
+如果有导出的权限清单，可以放在 `~/.feishu-codex-bridge/permission_list.json`，也可以用 `FEISHU_PERMISSION_LIST` 指定文件。初始化状态可以展示清单里缺少的权限，实际授权状态以飞书开放平台检测结果为准。
 
 ---
 
 ## ⚠️ 安全须知
 
-机器人跑 agent 始终是 **`approvalPolicy: never`**（无逐条人工审批），**沙箱是唯一的安全闸门**。每个项目在私聊 / 网页控制台里可设三档权限：
+飞书发起的任务按项目设置直接执行。**新注册机器人的私聊和通过菜单新建的项目默认完全访问并允许联网。** 已有群自动绑定使用只读权限，且只对支持只读档的默认后端开放。完全访问会让 Agent 以运行 Bridge 的系统用户权限读取和修改本机文件，只用于可信群和已授权的成员。
 
-| 档位 | 能读 / 能写 | 适用 |
-|------|------------|------|
-| 🔒 **项目内只读** | 仅项目目录 / 不可写 | 外部群、不可信场景的问答机器人 |
-| ✏️ **项目内读写** | 仅项目目录 | 自己的编码项目，禁止它碰机器其余部分 |
-| ⚠️ **完全访问** | 整台电脑 | 完全信任、你自己掌控的机器 |
+| 后端 | 项目权限与平台限制 |
+| --- | --- |
+| **Codex** | macOS 和原生 Windows 可用只读、读写和完全访问。Linux / WSL 上的 Bridge 会拒绝启动配置为只读或读写的 Codex 任务。 |
+| **Claude Code** | 原生 Windows 仅支持完全访问。macOS、Linux / WSL 的只读和读写依赖 Claude SDK 的操作系统沙箱。沙箱无法启动时任务会失败。Claude 在沙箱档仍可能读取项目目录外的文件。 |
+| **DeepSeek Harness** | 仅支持完全访问。 |
 
-- 🔒 / ✏️ 的读写限定由 OS 沙箱强制，仅 **macOS / 原生 Windows** 可强制；**Linux·WSL 选这两档会 fail-closed 拒绝启动**（绝不静默降级为完全访问），要用请把后端跑在容器 / 隔离环境里。
-- ⚠️ **完全访问** = 任何能给机器人发消息的人都能以你的身份在这台机器上执行任意命令 —— 只把信任的人拉进群、在你自己掌控的机器上跑、目录里别放敏感数据。
-- 它不是多租户托管服务，是给你（和你信任的小团队）自用的桥。
+可在飞书项目设置或内嵌 Web 控制台调整项目权限，并通过项目白名单限制可以发起任务的普通群成员。请把带 token 的控制台链接作为凭据保管。
 
 ---
 
 ## 🌐 Web 控制台
 
-`feishu-codex-bridge web` 打开本机浏览器里的管理面板（只绑 `127.0.0.1` + 每次启动随机 token 鉴权），一屏搞定：扫码加机器人、开权限 / 订阅事件 checklist、启停 / 重启 / 更新后台服务、看所有 bot / 项目 / 话题 / 实时日志、后端环境检测。daemon 在跑时是可写控制台；没跑时退化为只读预览，仍可一键启动 daemon。日常管理基本只跟它和飞书私聊控制台打交道。
+| 入口 | 用途 |
+| --- | --- |
+| **内嵌控制台**，`feishu-codex-bridge web` | 日常管理。扫码注册、查看接入检测、管理机器人和项目、浏览项目会话、查看实时日志，以及启停、重启和更新后台服务。 |
+| **独立 Vue 管理后台**，`npm run dev:all` | 源码开发入口。可管理机器人、查看默认 Agent 和初始化状态、查看在线状态，以及读取当天日志尾部。会话页和系统配置页目前是占位，概览的会话和消息统计也待接入。 |
+
+Bridge 的内嵌控制台只绑定 `127.0.0.1`。后台服务运行时优先使用 `51847`，端口被占用则使用临时端口。后台未运行时，`web` 提供只读预览，默认使用临时端口，可从页面启动后台服务。控制台 token 保存在本地 `web-token` 文件中，通常在服务重启后继续有效。首次打开带 token 的链接时，浏览器会换取用于后续请求的 Cookie。
 
 ---
 
-## 🧑‍💻 开发
+## 源码运行与开发
+
+在当前仓库根目录执行以下命令。
 
 ```bash
-npm run typecheck   # tsc --noEmit
-npm run build       # tsup → dist/
-npm test            # vitest
+npm ci      # 安装锁定依赖，prepare 会安装前端依赖并构建 Bridge
+npm start   # 前台运行当前源码构建产物
 ```
 
-`git clone https://github.com/modelzen/feishu-codex-bridge.git && cd feishu-codex-bridge && npm i`（`prepare` 自动构建），前台跑 `npm start`。架构与实现见 [`docs/design/feishu-codex-bridge-design.md`](docs/design/feishu-codex-bridge-design.md) 与 [`docs/design/implementation-plan.md`](docs/design/implementation-plan.md)。
+首次在交互式终端运行时按提示选择 Agent 并扫码。Bridge 开始运行后，另开终端执行 `node bin/feishu-codex-bridge.mjs web` 可打开该进程的内嵌控制台。修改后端或内嵌界面源码后，重新执行 `npm run build` 再启动。
+
+开发独立 Vue 管理后台时，保持默认端口 `51847` 的 Bridge 运行，并在另一个终端执行 `npm run dev:all`。脚本会复用已运行的 Bridge、启动默认使用 `http://localhost:3000` 的 Vite 开发服务器，并打开带授权的页面。Vite 将 `/api` 请求代理到本机 Bridge。
+
+```bash
+npm run typecheck                    # 后端类型检查
+npm --prefix frontend run typecheck  # 独立前端类型检查
+npm run build                        # 构建内嵌控制台和 Bridge，输出到 dist/
+npm run build:web                    # 构建独立前端，输出到 frontend/dist/
+npm test                             # Vitest
+```
+
+`npm run build:web` 生成静态前端资源。运行时需要通过同源 `/api` 访问 Bridge，开发模式下的代理由 Vite 提供。架构背景见 [Bridge 设计](docs/design/feishu-codex-bridge-design.md) 和 [实施计划](docs/design/implementation-plan.md)。
 
 每个 PR 自动在 **macOS / Windows / Linux × Node 20 / 22 / 24** 上检查类型、构建并运行测试。Node 24 任务还执行隔离的系统服务启动测试；不需要飞书凭据或模型账号。测试覆盖范围、虚拟机验收步骤及本地运行方式见 [跨平台验证指南](docs/testing/cross-platform-ci.md)。
 
@@ -200,17 +218,3 @@ npm test            # vitest
 ## 📄 License
 
 [MIT](LICENSE) © modelzen
-
-### 语音转文字
-
-给 agent 发语音时，先转为文字再发送给 agent。
-
-网页控制台：选择机器人 → **语音转文字**。飞书私聊控制台：**设置 → 语音转文字 → 去开启 / 去关闭**。
-
-- 开关：开启后自动检查权限，缺少权限时显示 **去授权** 和 **重新检测**；授权并发布应用后，点击重新检测即可刷新权限状态，不上传音频。
-- 测试：仅在开启后显示，用内置短音频验证转写并显示结果。
-- 若机器人所属租户为飞书免费版，则不支持调用。[飞书 ASR 文档](https://open.feishu.cn/document/server-docs/ai/speech_to_text-v1/file_recognize?lang=zh-CN)
-
-设置即时生效。识别不可用时保留原语音附件交给 agent。agent 接收转写原文，不附加复述要求。
-bridge 在回复卡片顶部添加默认展开、可收起的浅灰“语音消息”原文块，流式和最终回复均保留；结果不保证与飞书客户端一致。支持 60 秒、20 MB 以内的纯语音。
-Windows/macOS 无需额外安装 ffmpeg 或 Python。

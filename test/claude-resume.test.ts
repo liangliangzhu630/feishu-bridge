@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createBackend } from '../src/agent';
+import { ClaudeAgentBackend, type ClaudeSdkFacade } from '../src/agent/claude-agent/backend';
 
 /**
  * claude-agent 的 /resume 历史发现：listThreads/readHistory 走 SDK 的本地会话存储
@@ -34,5 +35,22 @@ describe('claude-agent /resume 历史发现（文件系统读，无网络）', (
   it('readHistory 对不存在的会话返回空、不抛错', async () => {
     const h = await be.readHistory(process.cwd(), '00000000-0000-0000-0000-000000000000');
     expect(h).toEqual({ turns: [], totalTurns: 0 });
+  });
+
+  it('reads the latest actual Claude model without starting a query', async () => {
+    const assistant = (model: string, parent: string | null = null) => ({
+      type: 'assistant' as const, uuid: model, session_id: 'session-id',
+      parent_tool_use_id: parent, parent_agent_id: null, message: { model },
+    });
+    const sdk: ClaudeSdkFacade = {
+      query: vi.fn(), listSessions: vi.fn(), getSessionInfo: vi.fn(), renameSession: vi.fn(),
+      getSessionMessages: vi.fn(async () => [
+        assistant('old-model'), assistant('current-model'), assistant('subagent-model', 'tool-id'), assistant('<synthetic>'),
+      ]),
+    };
+    const backend = new ClaudeAgentBackend(async () => sdk);
+    await expect(backend.readModelName({ cwd: process.cwd(), sessionId: 'session-id', model: 'default' }))
+      .resolves.toBe('current-model');
+    expect(sdk.query).not.toHaveBeenCalled();
   });
 });

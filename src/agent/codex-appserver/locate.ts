@@ -117,13 +117,29 @@ export async function codexVersionAsync(bin: string, opts?: { force?: boolean })
       resolve(null);
       return;
     }
+    let settled = false;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(value);
+    };
+    // A broken wrapper or network-backed shim must not hold startup preflight forever.
+    const timeout = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* process may have exited between the timer and kill */
+      }
+      finish(null);
+    }, 5000);
     let stdout = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (d: string) => {
       stdout += d;
     });
-    child.on('error', () => resolve(null));
-    child.on('close', (code) => resolve(code === 0 ? stdout.trim() : null));
+    child.on('error', () => finish(null));
+    child.on('close', (code) => finish(code === 0 ? stdout.trim() : null));
   });
   if (out !== null) versionCache.set(bin, out);
   return out;

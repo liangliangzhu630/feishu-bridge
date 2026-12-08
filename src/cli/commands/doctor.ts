@@ -8,8 +8,9 @@ import { isComplete } from '../../config/schema';
 import { resolveAppSecret } from '../../config/secret-resolver';
 import { buildEventConfigUrl } from '../../config/scopes';
 import { diagnoseEventSubscription, summarizeEventDiagnosis } from '../../utils/event-diagnosis';
-import { createBackend } from '../../agent';
+import { getStartupPreflight } from '../../startup/preflight';
 import { spawnProcessSync } from '../../platform/spawn';
+import { backgroundServiceAvailability } from '../../service/adapter';
 
 interface Check {
   name: string;
@@ -20,39 +21,80 @@ interface Check {
 }
 
 /**
- * `feishu-codex-bridge doctor` — local self-check.
- * M0 scope: codex CLI + login, lark-cli, config presence. Connection/session
- * checks come online once the bridge runs (M1+).
+ * `feishu-codex-bridge doctor` — local startup preflight plus Feishu configuration checks.
  */
 export async function runDoctor(): Promise<void> {
   const checks: Check[] = [];
+  const preflight = await getStartupPreflight({ force: true });
 
-  // codex CLI — 经默认后端的 doctor() 探测（M-8：不再深 import codex 探测）
-  const probe = await createBackend().doctor();
-  if (probe.ok) {
-    checks.push({ name: 'codex CLI', ok: true, detail: `${probe.version ?? 'unknown'} (${probe.location ?? '?'})` });
+  checks.push({
+    name: 'Node.js',
+    ok: preflight.nodeOk,
+    detail: preflight.nodeOk
+      ? `${preflight.nodeVersion}（最低 20）`
+      : `${preflight.nodeVersion}（需要 Node.js 20 或更高版本）`,
+  });
+  const knownPlatform = ['darwin', 'win32', 'linux'].includes(preflight.platform);
+  checks.push({
+    name: '运行平台',
+    ok: knownPlatform,
+    warn: !knownPlatform,
+    detail: `${preflight.platform}/${preflight.arch}${knownPlatform ? '' : '（后台服务未适配；可尝试前台 run）'}`,
+  });
+  const service = backgroundServiceAvailability();
+  checks.push({
+    name: '后台服务',
+    ok: service.available,
+    warn: !service.available,
+    detail: service.available ? service.platformName ?? '可用' : service.hint ?? '不可用；可前台运行',
+  });
+
+  for (const backend of preflight.backends) {
+    const details = backend.available
+      ? [backend.version, backend.location, backend.isDefault ? '自动选择' : undefined, backend.hint]
+          .filter(Boolean)
+          .join('；') || '运行时可用'
+      : [backend.hint, backend.installCmd].filter(Boolean).join('；') || '未检测到';
+    checks.push({
+      name: `Agent ${backend.name}`,
+      ok: backend.available,
+      warn: !backend.available && preflight.anyBackendAvailable,
+      detail: details,
+    });
+  }
+  if (!preflight.anyBackendAvailable) {
+    checks.push({
+      name: 'Agent 就绪',
+      ok: false,
+      detail: '尚无可用 Agent。先安装并登录至少一个后端，再发起任务。',
+    });
   } else {
     checks.push({
-      name: 'codex CLI',
-      ok: false,
-      detail: probe.hint ?? '未找到。设置 CODEX_BIN，或安装 @openai/codex，或装 Codex.app',
+      name: '默认 Agent',
+      ok: true,
+      detail: preflight.backends.find((backend) => backend.id === preflight.defaultBackend)?.name ?? preflight.defaultBackend,
     });
   }
 
-  // codex login (auth file presence — heuristic)
-  const codexAuth = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.json');
-  checks.push(
-    existsSync(codexAuth)
-      ? { name: 'codex 登录', ok: true, detail: codexAuth }
-      : { name: 'codex 登录', ok: false, detail: '未登录，运行 `codex login`' },
-  );
+  // Codex auth.json is only a presence signal; the first app-server request is the real auth check.
+  if (preflight.backends.some((backend) => backend.id === 'codex-appserver' && backend.available)) {
+    const codexAuth = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'auth.json');
+    checks.push({
+      name: 'Codex 登录',
+      ok: true,
+      warn: true,
+      detail: existsSync(codexAuth)
+        ? '检测到凭据文件；有效性将在首次请求时确认'
+        : '未检测到 auth.json；如首次请求提示未登录，请运行 `codex login`',
+    });
+  }
 
   // lark-cli
   const larkVer = tryExec('lark-cli', ['--version']);
   checks.push(
     larkVer
       ? { name: 'lark-cli', ok: true, detail: larkVer }
-      : { name: 'lark-cli', ok: false, detail: '未找到（onboarding 会装到私有目录）' },
+      : { name: 'lark-cli', ok: false, warn: true, detail: 'PATH 中未找到（扫码 onboarding 会尝试使用私有安装）' },
   );
 
   // bridge config — resolve the current bot (migrating a legacy flat install)
@@ -85,9 +127,10 @@ export async function runDoctor(): Promise<void> {
   // render
   console.log('\n🩺 feishu-codex-bridge 自检\n');
   for (const c of checks) {
-    console.log(`  ${c.ok ? (c.warn ? '⚠️' : '✅') : '❌'} ${c.name.padEnd(12)} ${c.detail}`);
+    const icon = c.warn ? '⚠️' : c.ok ? '✅' : '❌';
+    console.log(`  ${icon} ${c.name.padEnd(16)} ${c.detail}`);
   }
-  const failed = checks.filter((c) => !c.ok).length;
+  const failed = checks.filter((c) => !c.ok && !c.warn).length;
   console.log(`\n${failed === 0 ? '全部通过 ✓' : `${failed} 项需处理`}\n`);
   process.exitCode = failed === 0 ? 0 : 1;
 }

@@ -1,32 +1,28 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawnProcess } from '../platform/spawn';
-import { recordServicePid, SERVICE_ENV_FLAG } from '../service/win-startup';
+import { clearServicePid, recordServicePid, SERVICE_ENV_FLAG } from '../service/win-startup';
 import { log } from '../core/logger';
-import type { BotEntry } from '../config/bots';
+import { activeBots, loadBots, type BotEntry } from '../config/bots';
+import { acquireSingleInstanceLock, BridgeAlreadyRunningError } from '../core/single-instance';
 import { createAdminIpcCaller, type AdminIpcCaller } from '../admin/ipc';
 import { AdminWriteError } from '../admin/ops';
 import { createAdminService } from '../admin/service';
 import { installBackendDep, uninstallBackendDep } from '../agent';
 import { spawnDaemonControl } from '../cli/commands/daemon-control';
 import { mountWebConsole } from '../web/mount';
+import type { BridgeHandle } from './bridge';
 
 /**
- * Multi-bot supervisor. `run` delegates here when more than one bot is active
- * (`bot use` picked a set): each bot runs in its OWN child process
- * (`run --bot <appId>`), so one bot crashing, leaking, or wedging its codex
- * tree can't corrupt or take down the others — the design's "multi-process,
- * one bot per process" model. The supervisor restarts a crashed child with
- * exponential backoff (the OS service manager only restarts the supervisor, not
- * individual children, so child auto-recovery has to live here), and forwards
- * SIGINT/SIGTERM so a graceful stop tears the whole tree down.
+ * Owns the Web console and the hosted bots in every startup mode. A single
+ * existing bot may live in the host process. Additional bots get independent
+ * child processes, with backoff on failure and IPC for status and admin writes.
  *
  * Children inherit the supervisor's CLI entry (`process.argv[1]`) so this works
  * identically for a global install, npx, and a local `./bin` checkout.
  *
- * Web 控制台（第二棒）：supervisor 是多 bot 聚合点，全局控制台挂在这里（子进程
+ * Web 控制台（第二棒）：supervisor 是 bot 聚合点，全局控制台挂在这里（子进程
  * 检测到 'ipc' stdio 就不再各自挂）。读路径直读各 bot 目录的文件快照；写操作与
- * 实时连接状态经 IPC 转发给对应子进程——registry 的 withLock 是进程内锁、LIVE
- * 会话驱逐只能在 bot 进程内做，supervisor 文件级直写既会丢更新也驱逐不了。
+ * 实时连接状态转发到持有项目和会话的进程。
  */
 
 const BACKOFF_MIN_MS = 1_000;
@@ -47,24 +43,43 @@ interface Child {
   ipc?: AdminIpcCaller;
 }
 
+interface LocalBot {
+  appId: string;
+  handle: BridgeHandle;
+  releaseLock: () => void;
+}
+
 /** 实时状态查询（{kind:'status'}）的短超时：/api/state 是 5s 轮询，不能被一个
  * 假死子进程拖住整页——超时按 connection:'unknown' 渲染。 */
 const STATUS_IPC_TIMEOUT_MS = 2_000;
 
-export async function runSupervisor(bots: BotEntry[]): Promise<void> {
+export async function runSupervisor(bots: BotEntry[], localBot?: LocalBot): Promise<void> {
   const supervisorStartedAt = Date.now();
-  const cliEntry = process.argv[1];
-  if (!cliEntry) throw new Error('supervisor: 无法解析 CLI 入口（process.argv[1] 为空）');
+  const entry = process.argv[1];
+  if (!entry) throw new Error('supervisor: 无法解析 CLI 入口（process.argv[1] 为空）');
+  const cliEntry = entry;
 
-  // The supervisor IS the Windows background service process — publish OUR pid to
-  // service.pid so `status`/`stop` and the update flow's isServiceRunning() find
-  // us. Historically this was never called on the supervisor path (only runSingle
-  // / onboarding did), so multi-bot + logon-autostart left service.pid stale →
-  // isServiceRunning()=false → the update button silently skipped the restart
-  // (restart-skipped-no-service, "updated but not relaunched"). No-op off Windows
-  // / when not launched as the service. (recordServicePid reads process.env, which
-  // the strip below never touches — see there — so the ordering isn't load-bearing.)
-  recordServicePid();
+  // 空活跃集是首次安装/引导控制台。仍需占位，避免两个空 supervisor 同时开控制台；
+  // bot 注册后会在本进程里热启动，不再依赖服务管理器重启。
+  const onboarding = bots.length === 0 && !localBot;
+  let releaseOnboardingLock: (() => void) | undefined;
+  if (onboarding) {
+    try {
+      releaseOnboardingLock = acquireSingleInstanceLock('__onboarding__');
+    } catch (err) {
+      if (err instanceof BridgeAlreadyRunningError) {
+        clearServicePid();
+        console.error(`✗ ${err.message}`);
+        process.exitCode = 1;
+        return;
+      }
+      throw err;
+    }
+  }
+
+  // The host owns service.pid on Windows. runSingle already recorded it when
+  // the existing bot runs in this process.
+  if (!localBot) recordServicePid();
 
   // Children must NOT record service.pid (that's the supervisor's job on Windows).
   // Strip the flag from a COPY of the env (not process.env — mutating that would
@@ -74,11 +89,15 @@ export async function runSupervisor(bots: BotEntry[]): Promise<void> {
   delete childEnv[SERVICE_ENV_FLAG];
 
   let shuttingDown = false;
-  const children = bots.map<Child>((bot) => ({ bot, backoffMs: BACKOFF_MIN_MS, startedAt: 0 }));
+  const children = new Map<string, Child>();
 
-  console.log(`\n正在启动 ${bots.length} 个机器人（各自独立进程）：`);
-  for (const b of bots) console.log(`  • ${b.name}  (${b.appId})  [${b.tenant}]`);
-  console.log('Ctrl+C 退出（关闭全部）。\n');
+  if (onboarding) {
+    console.log('\n还没有活跃机器人，已进入引导控制台；扫码创建后会立即启动。');
+  } else if (bots.length > 0) {
+    console.log(`\n正在启动 ${bots.length} 个机器人（各自独立进程）：`);
+    for (const b of bots) console.log(`  • ${b.name}  (${b.appId})  [${b.tenant}]`);
+    console.log('Ctrl+C 退出（关闭全部）。\n');
+  }
 
   const prefixPipe = (name: string, src: NodeJS.ReadableStream | null, dst: NodeJS.WriteStream): void => {
     if (!src) return;
@@ -98,20 +117,40 @@ export async function runSupervisor(bots: BotEntry[]): Promise<void> {
     });
   };
 
-  const spawnChild = (c: Child): void => {
+  function scheduleRestart(c: Child, code: number | null, signal: NodeJS.Signals | null): void {
+    if (shuttingDown) return;
+    if (Date.now() - c.startedAt >= HEALTHY_UPTIME_MS) c.backoffMs = BACKOFF_MIN_MS;
+    const wait = c.backoffMs;
+    c.backoffMs = Math.min(c.backoffMs * 2, BACKOFF_MAX_MS);
+    log.warn('supervisor', 'child-retry', { bot: c.bot.name, appId: c.bot.appId, code, signal, restartInMs: wait });
+    c.restartTimer = setTimeout(() => {
+      c.restartTimer = undefined;
+      spawnChild(c);
+    }, wait);
+  }
+
+  function spawnChild(c: Child): void {
+    if (shuttingDown) return;
     c.startedAt = Date.now();
-    // 'ipc' 通道：子进程据此识别自己被 supervisor 托管（不自己挂 Web 控制台），
-    // 并接收管理面写请求（admin/ipc.ts 协议）。
-    const proc = spawnProcess(process.execPath, [cliEntry, 'run', '--bot', c.bot.appId], {
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      env: childEnv,
-    });
+    let proc: ChildProcess;
+    try {
+      proc = spawnProcess(process.execPath, [cliEntry, 'run', '--bot', c.bot.appId], {
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        env: childEnv,
+      });
+    } catch (err) {
+      log.fail('supervisor', err, { appId: c.bot.appId, phase: 'spawn' });
+      scheduleRestart(c, null, null);
+      return;
+    }
     c.proc = proc;
     const ipc = createAdminIpcCaller((msg) => {
       // connected=false 才算通道关闭；send 返回 false 还可能只是背压（消息仍会
       // 送达），不能据此误拒——真丢失由 caller 的超时兜底。
       if (!proc.connected) throw new Error('IPC 通道已关闭');
-      proc.send(msg);
+      proc.send(msg, (err) => {
+        if (err) ipc.rejectAll(err.message);
+      });
     });
     c.ipc = ipc;
     proc.on('message', ipc.onMessage);
@@ -119,61 +158,74 @@ export async function runSupervisor(bots: BotEntry[]): Promise<void> {
     prefixPipe(c.bot.name, proc.stdout, process.stdout);
     prefixPipe(c.bot.name, proc.stderr, process.stderr);
 
-    proc.on('exit', (code, signal) => {
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (c.proc !== proc) return; // 启动失败可能只触发 error，避免重复安排重试。
       c.proc = undefined;
       c.ipc = undefined;
-      ipc.rejectAll(`机器人「${c.bot.name}」进程已退出（等待自动重启）`);
-      if (shuttingDown) return;
-      // Reset backoff if it had been healthy a while; otherwise grow it.
-      const uptime = Date.now() - c.startedAt;
-      if (uptime >= HEALTHY_UPTIME_MS) c.backoffMs = BACKOFF_MIN_MS;
-      const wait = c.backoffMs;
-      c.backoffMs = Math.min(c.backoffMs * 2, BACKOFF_MAX_MS);
-      log.warn('supervisor', 'child-exit', { bot: c.bot.name, code, signal, restartInMs: wait });
-      console.error(
-        `\x1b[2m[${c.bot.name}]\x1b[0m 进程退出（code=${code ?? signal ?? '?'}），${Math.round(wait / 1000)}s 后重启…`,
-      );
-      c.restartTimer = setTimeout(() => spawnChild(c), wait);
-    });
+      ipc.rejectAll(`机器人「${c.bot.name}」进程已退出`);
+      scheduleRestart(c, code, signal);
+    };
+    proc.once('exit', onExit);
     proc.on('error', (err) => {
-      log.fail('supervisor', err, { bot: c.bot.name, phase: 'spawn' });
+      log.fail('supervisor', err, { appId: c.bot.appId, phase: proc.pid ? 'child-process' : 'spawn' });
+      if (!proc.pid) onExit(null, null);
     });
+  }
+
+  function addChild(bot: BotEntry): void {
+    if (shuttingDown || bot.appId === localBot?.appId || children.has(bot.appId)) return;
+    const child: Child = { bot, backoffMs: BACKOFF_MIN_MS, startedAt: 0 };
+    children.set(bot.appId, child);
+    spawnChild(child);
+  }
+
+  const startRegisteredBot = async (appId: string): Promise<void> => {
+    // 注册流程先写完凭据与活跃列表，子进程可从各自的配置目录启动。
+    const bot = activeBots(await loadBots()).find((entry) => entry.appId === appId);
+    if (bot) addChild(bot);
   };
 
-  for (const c of children) spawnChild(c);
+  for (const bot of bots) addChild(bot);
 
   // ── 全局 Web 控制台（多 bot 聚合）─────────────────────────────────────────
   // 读 = 各 bot 目录文件快照（显式路径，不切全局目录）；写 + 实时连接状态 =
   // IPC 转发给对应子进程（崩溃重启窗口内明确拒绝，绝不静默丢写）。
-  const byAppId = (botId: string): Child | undefined => children.find((c) => c.bot.appId === botId);
   const webConsole = await mountWebConsole(
     createAdminService({
       executeWrite: async (botId, op) => {
-        const c = byAppId(botId);
+        if (botId === localBot?.appId) return localBot.handle.adminExecute(op);
+        const c = children.get(botId);
         if (!c) throw new AdminWriteError(`机器人「${botId}」不在本次启动的活跃集里（先 \`bot use\` 勾选后重启）。`);
         if (!c.proc || !c.ipc) throw new AdminWriteError(`机器人「${c.bot.name}」进程未在运行（崩溃重启中），稍后重试。`);
         await c.ipc.call(op);
       },
       liveStatus: async (botId) => {
-        const c = byAppId(botId);
-        if (!c?.proc || !c.ipc) return undefined; // 不归本 supervisor 管 → 锁文件探测兜底
+        if (botId === localBot?.appId) {
+          return {
+            running: true,
+            pid: process.pid,
+            startedAt: supervisorStartedAt,
+            connection: localBot.handle.channel.getConnectionStatus?.()?.state ?? 'unknown',
+          };
+        }
+        const c = children.get(botId);
+        if (!c?.proc?.pid || !c.ipc) return undefined; // 无子进程时回退锁文件检测。
+        const proc = c.proc;
         const r = (await c.ipc.call({ kind: 'status' }, STATUS_IPC_TIMEOUT_MS).catch(() => undefined)) as
           | { connection?: string }
           | undefined;
+        if (c.proc !== proc) return undefined;
         return {
           running: true,
-          pid: c.proc.pid,
+          pid: proc.pid,
           startedAt: c.startedAt,
           connection: r?.connection ?? 'unknown',
         };
       },
       daemonStartedAt: supervisorStartedAt,
-      // 扫码注册成功后重启：supervisor + 所有子进程重启，加载新 bot 配置。
-      postRegister: () => spawnDaemonControl('restart'),
-      // 重启 / 升级 / 停止走 detached helper：supervisor 被 service stop 杀掉后由 helper
-      // 续命/收尾。stopDaemon **必须**在此注入——漏了它，多 bot（supervisor）下 Web 点
-      // 「停止」会抛 NotWiredYetError（501，文案误导成「只读预览」），用户根本停不掉。
-      // supervisor 的 SIGTERM handler 会级联 SIGTERM→SIGKILL 所有 bot 子进程，不留孤儿。
+      // 扫码成功后只启动新 bot 子进程；已有 bot 和当前控制台保持运行。
+      postRegister: startRegisteredBot,
+      // 生命周期操作由独立 helper 执行，当前进程退出后它可继续完成重启或升级。
       restartDaemon: () => spawnDaemonControl('restart'),
       applyUpdate: () => spawnDaemonControl('update'),
       stopDaemon: () => spawnDaemonControl('stop'),
@@ -182,11 +234,18 @@ export async function runSupervisor(bots: BotEntry[]): Promise<void> {
       uninstallBackend: uninstallBackendDep,
     }),
   );
+  if (onboarding && !webConsole) {
+    releaseOnboardingLock?.();
+    clearServicePid();
+    console.error('✗ Web 控制台未能启动，无法进入引导。');
+    process.exitCode = 1;
+    return;
+  }
   if (webConsole) {
     if (process.stdout.isTTY) {
       // 含 token 的 URL 只在前台 TTY 打印（后台 stdout 会落盘成日志，token 不进
       // 日志——后台用 `web` 命令经 0600 发现文件跳转）。
-      console.log(`🌐 Web 控制台（聚合 ${bots.length} 个机器人）：${webConsole.url}\n`);
+      console.log(`🌐 Web 控制台：${webConsole.url}\n`);
     } else {
       console.log(`🌐 Web 控制台已内嵌启动（127.0.0.1:${webConsole.port}）：运行 \`feishu-codex-bridge web\` 获取登录链接。`);
     }
@@ -197,24 +256,36 @@ export async function runSupervisor(bots: BotEntry[]): Promise<void> {
       if (shuttingDown) return;
       shuttingDown = true;
       console.log(`\n收到 ${sig}，正在关闭全部机器人…`);
-      void webConsole?.close().catch(() => undefined);
-      for (const c of children) {
-        if (c.restartTimer) clearTimeout(c.restartTimer);
-        c.proc?.kill('SIGTERM');
-      }
-      // Give children a grace period to close their codex sessions, then force.
-      const deadline = Date.now() + SHUTDOWN_GRACE_MS;
-      const poll = setInterval(() => {
-        const alive = children.filter((c) => c.proc && !c.proc.killed);
-        if (alive.length === 0 || Date.now() >= deadline) {
-          clearInterval(poll);
-          for (const c of alive) c.proc?.kill('SIGKILL');
-          resolve();
-        }
-      }, 200);
+      const stoppingChildren = [...children.values()].map((c) => {
+        clearTimeout(c.restartTimer);
+        if (c.proc?.pid) return stopChild(c.proc);
+      });
+      void Promise.allSettled([webConsole?.close(), localBot?.handle.shutdown(), ...stoppingChildren]).then(() => {
+        releaseOnboardingLock?.();
+        localBot?.releaseLock();
+        resolve();
+      });
     };
     for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => stop(sig));
   });
 
   process.exit(0);
+}
+
+function stopChild(proc: ChildProcess): Promise<void> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const deadline = setTimeout(() => {
+      proc.removeListener('exit', done);
+      proc.kill('SIGKILL');
+      resolve();
+    }, SHUTDOWN_GRACE_MS);
+    function done(): void {
+      clearTimeout(deadline);
+      resolve();
+    }
+    proc.once('exit', done);
+    // IPC 断开让子进程跨平台自行关闭连接和会话。
+    if (proc.connected) proc.disconnect();
+  });
 }

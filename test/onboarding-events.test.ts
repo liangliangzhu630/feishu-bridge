@@ -19,7 +19,10 @@ vi.mock('../src/utils/event-diagnosis', async (original) => ({
   pollEventSubscription: mocks.poll,
 }));
 vi.mock('../src/utils/feishu-auth', () => ({ validateAppCredentials: mocks.validate }));
-vi.mock('../src/agent', () => ({ detectAgents: async () => [{ backends: [{ available: true }] }] }));
+vi.mock('../src/startup/preflight', () => ({
+  getStartupPreflight: async () => ({ nodeOk: true }),
+  printStartupPreflight: vi.fn(),
+}));
 vi.mock('../src/config/store', () => ({ loadConfig: async () => ({ accounts: { app: { id: 'cli_test', secret: 'test', tenant: 'feishu' } } }) }));
 vi.mock('../src/config/secret-resolver', () => ({ resolveAppSecret: async () => 'test' }));
 vi.mock('../src/config/keystore', () => ({ setSecret: vi.fn() }));
@@ -37,7 +40,10 @@ vi.mock('../src/config/bots', () => {
   };
 });
 vi.mock('../src/core/logger', () => ({ log: { info: vi.fn(), fail: vi.fn() } }));
-vi.mock('../src/service/adapter', () => ({ getServiceAdapter: () => ({ install: mocks.install }) }));
+vi.mock('../src/service/adapter', () => ({
+  backgroundServiceAvailability: () => ({ available: true, platformName: 'test' }),
+  getServiceAdapter: () => ({ install: mocks.install }),
+}));
 vi.mock('../src/web/discovery', () => ({ readWebConsole: () => undefined }));
 
 const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
