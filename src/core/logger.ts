@@ -45,8 +45,10 @@ export interface LogContext {
 
 const als = new AsyncLocalStorage<LogContext>();
 
+const WRITE_RETRY_MS = 30_000;
 let stream: WriteStream | null = null;
 let currentDate = '';
+let retryAfter = 0;
 
 function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -70,22 +72,41 @@ function logsDir(): string {
 
 function getStream(): WriteStream | null {
   const today = todayKey();
-  if (stream && currentDate === today) return stream;
-  if (stream) {
-    try {
-      stream.end();
-    } catch {
-      /* noop */
-    }
-  }
-  try {
-    mkdirSync(logsDir(), { recursive: true });
-    stream = createWriteStream(join(logsDir(), `${today}.log`), { flags: 'a' });
+  if (currentDate !== today) {
+    const previous = stream;
+    stream = null;
     currentDate = today;
-    return stream;
-  } catch {
+    retryAfter = 0;
+    previous?.end();
+  }
+  if (stream || Date.now() < retryAfter) return stream;
+
+  const dir = logsDir();
+  const file = join(dir, `${today}.log`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    const next = createWriteStream(file, { flags: 'a' });
+    next.on('error', (error: NodeJS.ErrnoException) => {
+      if (stream !== next) return;
+      stream = null;
+      deferLogWrite(file, error);
+    });
+    next.once('open', () => {
+      if (stream === next) retryAfter = 0;
+    });
+    stream = next;
+    return next;
+  } catch (error) {
+    deferLogWrite(file, error as NodeJS.ErrnoException);
     return null;
   }
+}
+
+function deferLogWrite(file: string, error: NodeJS.ErrnoException): void {
+  if (retryAfter === 0) {
+    console.warn(`⚠ [logger] 暂时无法写入 ${file}（${error.code ?? error.message}），Bridge 会继续运行并重试写入。`);
+  }
+  retryAfter = Date.now() + WRITE_RETRY_MS;
 }
 
 type Level = 'info' | 'warn' | 'error';
