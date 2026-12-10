@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  NEW_BOT_AGENT_ACCESS,
   getMaxConcurrentRuns,
   getMessageReplyMode,
   getModelDisplay,
   getPendingPolicy,
   getRunIdleTimeoutMs,
+  hasAgentAdminAccess,
   isAdmin,
   isChatAllowed,
   isUserAllowed,
@@ -99,6 +101,17 @@ describe('config schema helpers', () => {
     expect(isUserAllowedInProject(c, { allowedUsers: ['ou_u'] }, 'ou_u')).toBe(true);
     // 非 admin 且不在白名单 → 拒绝
     expect(isUserAllowedInProject(c, { allowedUsers: ['ou_u'] }, 'ou_other')).toBe(false);
+  });
+
+  it('restricts Agent access to the owner and explicitly listed project members', () => {
+    const c = cfg({ access: { ownerOpenId: 'ou_owner', admins: ['ou_admin'], agentAccess: NEW_BOT_AGENT_ACCESS } });
+    expect(isUserAllowedInProject(c, undefined, 'ou_owner')).toBe(true);
+    expect(isUserAllowedInProject(c, { allowedUsers: [] }, 'ou_guest')).toBe(false);
+    expect(isUserAllowedInProject(c, { allowedUsers: ['ou_guest'] }, 'ou_admin')).toBe(false);
+    expect(isUserAllowedInProject(c, { allowedUsers: ['ou_guest'] }, 'ou_guest')).toBe(true);
+    expect(isUserAllowedInProject(c, undefined, 'ou_guest')).toBe(false);
+    expect(hasAgentAdminAccess(c, 'ou_owner')).toBe(true);
+    expect(hasAgentAdminAccess(c, 'ou_admin')).toBe(false);
   });
 
   it('matches admins, users, and chats against configured allowlists', () => {

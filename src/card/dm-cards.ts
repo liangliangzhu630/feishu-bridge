@@ -1890,31 +1890,34 @@ export function buildProjectSettingsCard(
 
 /**
  * 项目响应白名单卡（DM「⚙️ 项目设置 → 🛡 响应白名单」）。结构同 {@link buildAdminsCard}：
- * 纯按钮 + 加人走表单卡 {@link buildAddAllowedCard}。空名单 = 所有人可用；admin/owner
- * 恒豁免，不受此名单限制。
+ * 从成员表单 {@link buildAddAllowedCard} 添加单个项目成员。
  */
 export function buildAllowlistCard(
   project: Pick<Project, 'name' | 'allowedUsers'>,
   names: Map<string, string>,
+  { restricted = false, canEdit = true }: { restricted?: boolean; canEdit?: boolean } = {},
 ): CardObject {
   const list = project.allowedUsers ?? [];
-  const elements: CardElement[] = [md(`**响应白名单** · ${project.name}`), note('谁能让我在本群响应 / 跑 codex'), hr()];
+  const description = restricted ? '名单成员可在本群 @ 机器人调用 Agent。' : '谁能让我在本群响应 / 跑 codex';
+  const elements: CardElement[] = [md(`**响应白名单** · ${project.name}`), note(description), hr()];
   if (list.length === 0) {
-    elements.push(note('当前**所有人**可用（管理员始终可用）。'));
+    elements.push(note(restricted ? '当前仅机器人所有者可调用 Agent。' : '当前**所有人**可用（管理员始终可用）。'));
   } else {
     for (const id of list) {
       elements.push(
-        actions([md(memberName(names, id)), button('🗑 移除', { a: DM.rmAllowed, u: id, n: project.name }, 'danger')]),
+        canEdit
+          ? actions([md(memberName(names, id)), button('🗑 移除', { a: DM.rmAllowed, u: id, n: project.name }, 'danger')])
+          : md(memberName(names, id)),
       );
     }
   }
   elements.push(
     hr(),
     actions([
-      button('➕ 添加', { a: DM.addAllowedForm, n: project.name }, 'primary'),
+      ...(canEdit ? [button('➕ 添加', { a: DM.addAllowedForm, n: project.name }, 'primary')] : []),
       button('⬅️ 设置', { a: DM.projectSettings, n: project.name }),
     ]),
-    note('管理员始终可用，不受此名单限制；名单为空 = 所有人可用。'),
+    note(restricted ? '机器人所有者可直接调用 Agent，并负责维护名单。' : '管理员始终可用，不受此名单限制；名单为空 = 所有人可用。'),
   );
   return card(elements, { header: { title: '🛡 响应白名单', template: 'blue' } });
 }

@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises';
 import { visibleCatalog } from '../agent/catalog';
 import { loadConfig, saveConfig, buildEncryptedAccountConfig } from '../config/store';
 import { setSecret } from '../config/keystore';
-import { NEW_BOT_PROJECT_DEFAULTS, isComplete, secretKeyForApp, type AppConfig } from '../config/schema';
+import { NEW_BOT_AGENT_ACCESS, NEW_BOT_PROJECT_DEFAULTS, isComplete, secretKeyForApp, type AppConfig } from '../config/schema';
 import { resolveAppSecret } from '../config/secret-resolver';
 import { runRegistrationWizard } from './wizard';
 import { validateAppCredentials } from '../utils/feishu-auth';
@@ -155,10 +155,16 @@ export async function registerNewBot(desiredName?: string): Promise<OnboardResul
   await setSecret(secretKeyForApp(app.id), app.secret);
   useBotDir(app.id); // from here all per-bot files land under bots/<appId>/
   const existing = await loadConfig();
+  const existingBot = isComplete(existing);
   const preferences = {
     ...existing.preferences,
     ...wizardCfg.preferences,
-    ...(!isComplete(existing) ? { newProjectDefaults: NEW_BOT_PROJECT_DEFAULTS } : {}),
+    ...(!existingBot ? { newProjectDefaults: NEW_BOT_PROJECT_DEFAULTS } : {}),
+    access: {
+      ...existing.preferences?.access,
+      ...wizardCfg.preferences?.access,
+      ...(!existingBot ? { agentAccess: NEW_BOT_AGENT_ACCESS } : {}),
+    },
     defaultProjectBackend,
   };
   const cfg = await buildEncryptedAccountConfig(app.id, app.tenant, preferences);

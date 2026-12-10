@@ -1,6 +1,6 @@
 import type { LarkChannel } from '@larksuiteoapi/node-sdk';
 import type { CardDispatcher } from '../card/dispatcher';
-import { getCliBridgePreferences, resolveCliBridgeTarget, type AppConfig } from '../config/schema';
+import { getCliBridgePreferences, isBotOwner, requiresAgentAllowlist, resolveCliBridgeTarget, type AppConfig } from '../config/schema';
 import { log } from '../core/logger';
 import { sendManagedCard, updateManagedCard } from '../card/managed';
 import { startCliBridgeIpcServer, type CliBridgeIpcServer } from './ipc';
@@ -497,16 +497,16 @@ export function createCliBridgeService(opts: {
       return Boolean(findPendingCliInteractionByMessageReply(reply));
     },
     register: (dispatcher) => {
-      dispatcher
-        .on(CLI.approveOnce, ({ value }) => { resolveAction({ actionId: CLI.approveOnce, id: String(value.id ?? '') }); })
-        .on(CLI.approveSession, ({ value }) => { resolveAction({ actionId: CLI.approveSession, id: String(value.id ?? '') }); })
-        .on(CLI.deny, ({ value }) => { resolveAction({ actionId: CLI.deny, id: String(value.id ?? '') }); })
-        .on(CLI.taskCompletionDone, ({ value }) => {
-          resolveAction({ actionId: CLI.taskCompletionDone, id: String(value.id ?? '') });
-        })
-        .on(CLI.questionSubmit, ({ value, formValue }) => {
-          resolveQuestionSubmit(String(value.id ?? ''), formValue ?? {});
+      const canRespond = (openId: string): boolean =>
+        !requiresAgentAllowlist(opts.cfg) || isBotOwner(opts.cfg, openId);
+      for (const actionId of [CLI.approveOnce, CLI.approveSession, CLI.deny, CLI.taskCompletionDone]) {
+        dispatcher.on(actionId, ({ evt, value }) => {
+          if (canRespond(evt.operator?.openId ?? '')) resolveAction({ actionId, id: String(value.id ?? '') });
         });
+      }
+      dispatcher.on(CLI.questionSubmit, ({ evt, value, formValue }) => {
+        if (canRespond(evt.operator?.openId ?? '')) resolveQuestionSubmit(String(value.id ?? ''), formValue ?? {});
+      });
     },
   };
 }

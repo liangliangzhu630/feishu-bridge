@@ -52,9 +52,12 @@ import {
   getCommentsConfig,
   getCompletionReminderConfig,
   shouldShowCompletionReminderButton,
+  hasAgentAdminAccess,
   isAdmin,
+  isBotOwner,
   isChatAllowed,
   isUserAllowedInProject,
+  requiresAgentAllowlist,
   resolveOwner,
   RUN_IDLE_TIMEOUT_MAX_SEC,
   RUN_IDLE_TIMEOUT_MIN_SEC,
@@ -925,9 +928,15 @@ export function createOrchestrator(
     return pending;
   }
 
+  const mustUseProjectAllowlist = (senderId: string): boolean =>
+    requiresAgentAllowlist(cfg) && !isBotOwner(cfg, senderId);
+
   async function handleDmWork(msg: NormalizedMessage): Promise<void> {
     const text = msg.content.trim();
-    if (!isAdmin(cfg, msg.senderId) || text === '菜单' || text.toLowerCase() === 'menu' || parseCommand(text)) {
+    const admin = isAdmin(cfg, msg.senderId);
+    const menuRequested = text === '菜单' || text.toLowerCase() === 'menu' || parseCommand(text) !== null;
+    if (mustUseProjectAllowlist(msg.senderId) && !(admin && menuRequested)) return;
+    if (!admin || menuRequested) {
       await handleDmConsole(channel, cfg, msg);
       return;
     }
@@ -981,7 +990,7 @@ export function createOrchestrator(
     if (msg.chatType === 'p2p') {
       // 本地 CLI Stop 续聊：owner 在私聊里回复任务完成卡 → 把文本喂回本地 agent。
       // 必须抢在 handleDmConsole（任意 p2p 消息都会弹菜单卡）之前；命中即不再下传。
-      if (cliBridge?.onMessage({
+      if (!mustUseProjectAllowlist(msg.senderId) && cliBridge?.onMessage({
         parentId: msg.replyToMessageId,
         rootId: msg.threadId,
         text: msg.content,
@@ -997,7 +1006,7 @@ export function createOrchestrator(
     let project = await getProjectByChatId(msg.chatId);
     // @门：没 @ 时只在「项目群 + 免@ 适用」才响应。免@默认开,但 multi 仅话题内、
     // single 整群;非项目群一律不响应非 @ 消息。
-    if (!msg.mentionedBot && !(project && shouldRespondWithoutMention(project, msg))) return;
+    if (!msg.mentionedBot && (mustUseProjectAllowlist(msg.senderId) || !project || !shouldRespondWithoutMention(project, msg))) return;
     if (!isChatAllowed(cfg, msg.chatId) || !isUserAllowedInProject(cfg, project, msg.senderId)) {
       log.info('intake', 'reject', { reason: 'not_allowed', chatId: msg.chatId.slice(-6) });
       return;
@@ -1245,8 +1254,9 @@ export function createOrchestrator(
   /** 非管理员触发 owner-only 命令(/resume、/settings)时的统一无权限提示。
    * design §5: 管理类命令仅 bot owner(=admins[]) 可用；对话类(/model、/help)对所有人开放。 */
   async function denyAdminCommand(msg: NormalizedMessage, cmd: 'resume' | 'settings' | 'clear'): Promise<void> {
+    const label = cmd !== 'settings' && requiresAgentAllowlist(cfg) ? '仅机器人所有者' : '仅 bot 管理员';
     await channel
-      .send(msg.chatId, { markdown: `⚠️ \`/${cmd}\` 仅 bot 管理员可用。` }, { replyTo: msg.messageId })
+      .send(msg.chatId, { markdown: `⚠️ \`/${cmd}\` ${label}可用。` }, { replyTo: msg.messageId })
       .catch(() => undefined);
     log.info('intake', 'cmd-denied', { cmd });
   }
@@ -1913,7 +1923,7 @@ export function createOrchestrator(
    * would pin the SDK's per-chat queue (sibling topics + ⏹ card-actions stall). */
   function postResumeCard(msg: NormalizedMessage, singleSessionKey?: string): void {
     void withTrace({ chatId: msg.chatId, msgId: msg.messageId }, async () => {
-      if (!isAdmin(cfg, msg.senderId)) {
+      if (!hasAgentAdminAccess(cfg, msg.senderId)) {
         await denyAdminCommand(msg, 'resume');
         return;
       }
@@ -2143,7 +2153,7 @@ export function createOrchestrator(
         () => undefined,
         () => undefined,
       );
-    if (!isAdmin(cfg, msg.senderId)) {
+    if (!hasAgentAdminAccess(cfg, msg.senderId)) {
       void denyAdminCommand(msg, 'clear');
       return;
     }
@@ -2371,6 +2381,7 @@ export function createOrchestrator(
       });
     })
     .on(RES.pick, ({ evt, value }) => {
+      if (mustUseProjectAllowlist(evt.operator?.openId ?? '')) return;
       const state = authPending(resumePending, evt);
       const sessionId = typeof value.t === 'string' ? value.t : undefined;
       // backend id from the button value (M-8: card callbacks carry it), with
@@ -3752,11 +3763,14 @@ export function createOrchestrator(
       patch(evt, async () => {
         const p = await getProjectByName(name);
         if (!p) return buildDmMenuCard({ webConsoleUrl: webConsoleUrl(), version: bridgeVersion() });
-        return buildAllowlistCard(p, await namesWithOperator(evt, p.allowedUsers ?? []));
+        return buildAllowlistCard(p, await namesWithOperator(evt, p.allowedUsers ?? []), {
+          restricted: requiresAgentAllowlist(cfg),
+          canEdit: hasAgentAdminAccess(cfg, evt.operator?.openId ?? ''),
+        });
       });
     })
     .on(DM.addAllowedForm, ({ evt, value }) => {
-      if (!dmAdmin(evt.operator?.openId)) return;
+      if (!hasAgentAdminAccess(cfg, evt.operator?.openId ?? '')) return;
       const name = typeof value.n === 'string' ? value.n : '';
       if (!name) return;
       patch(evt, async () => {
@@ -3766,7 +3780,7 @@ export function createOrchestrator(
       });
     })
     .on(DM.addAllowedSubmit, ({ evt, value, formValue }) => {
-      if (!dmAdmin(evt.operator?.openId)) return;
+      if (!hasAgentAdminAccess(cfg, evt.operator?.openId ?? '')) return;
       const name = typeof value.n === 'string' ? value.n : '';
       const manual = String(formValue?.open_id ?? '').trim();
       const id = manual.startsWith('ou_') ? manual : pickOpenId(formValue);
@@ -3776,19 +3790,19 @@ export function createOrchestrator(
         if (id) await updateProject(name, (p) => ({ allowedUsers: Array.from(new Set([...(p.allowedUsers ?? []), id])) }));
         const fresh = await getProjectByName(name); // 写后回读，卡片显示与盘上一致
         if (!fresh) return;
-        const card = buildAllowlistCard(fresh, await namesWithOperator(evt, fresh.allowedUsers ?? []));
+        const card = buildAllowlistCard(fresh, await namesWithOperator(evt, fresh.allowedUsers ?? []), { restricted: requiresAgentAllowlist(cfg) });
         await sendManagedCard(channel, evt.chatId, card).catch((e) => log.fail('console', e, { phase: 'allow-add-result' }));
       })();
     })
     .on(DM.rmAllowed, ({ evt, value }) => {
-      if (!dmAdmin(evt.operator?.openId)) return;
+      if (!hasAgentAdminAccess(cfg, evt.operator?.openId ?? '')) return;
       const id = typeof value.u === 'string' ? value.u : '';
       const name = typeof value.n === 'string' ? value.n : '';
       patch(evt, async () => {
         await updateProject(name, (p) => ({ allowedUsers: (p.allowedUsers ?? []).filter((x) => x !== id) }));
         const fresh = await getProjectByName(name); // 写后回读，与盘上一致
         if (!fresh) return buildDmMenuCard({ webConsoleUrl: webConsoleUrl(), version: bridgeVersion() });
-        return buildAllowlistCard(fresh, await namesWithOperator(evt, fresh.allowedUsers ?? []));
+        return buildAllowlistCard(fresh, await namesWithOperator(evt, fresh.allowedUsers ?? []), { restricted: requiresAgentAllowlist(cfg) });
       });
     })
     // 项目设置卡（可扩展容器）：打开 + DM 版免@开关（携带项目名 n，不能靠 evt.chatId）。
@@ -5241,7 +5255,7 @@ export function createOrchestrator(
       // operator.openId 可能缺失（事件归一化边角）：?? '' 让 isAdmin 安全返回 false，
       // 且 slice 不会在 undefined 上抛 TypeError。
       const operatorId = evt.operator?.openId ?? '';
-      if (!isAdmin(cfg, operatorId))
+      if (!hasAgentAdminAccess(cfg, operatorId))
         return log.info('comment', 'skip', { reason: 'not-admin', sender: operatorId.slice(-6) || '(unknown)' });
 
       const resolved = await resolveComment(channel, evt);
@@ -5537,6 +5551,7 @@ export function createOrchestrator(
         return;
       }
       if (intent !== 'continue') return;
+      if (mustUseProjectAllowlist(op)) return;
       const rc = runCards.get(evt.messageId);
       const sessionKey = rc?.threadId;
       if (!rc || !sessionKey) return; // 不是（最新的）终态 run 卡 / adopt 失败无会话可续

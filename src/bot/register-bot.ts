@@ -1,7 +1,7 @@
 import { setSecret } from '../config/keystore';
 import { buildEncryptedAccountConfig, loadConfig, saveConfig } from '../config/store';
 import { botPaths } from '../config/paths';
-import { NEW_BOT_PROJECT_DEFAULTS, isComplete, secretKeyForApp, type AppPreferences, type TenantBrand } from '../config/schema';
+import { NEW_BOT_AGENT_ACCESS, NEW_BOT_PROJECT_DEFAULTS, isComplete, secretKeyForApp, type AppPreferences, type TenantBrand } from '../config/schema';
 import { validateAppCredentials } from '../utils/feishu-auth';
 import { addBot, loadBots, uniqueName } from '../config/bots';
 import { log } from '../core/logger';
@@ -102,10 +102,14 @@ export async function registerBotFromCredentials(
     // 显式路径读旧 config（同 appId 重复扫码时保留既有 preferences，如管理员名单），
     // 不存在 / 不完整就建全新的——绝不 useBotDir 切全局目录。
     const existing = await loadConfig(files.configFile);
-    const basePrefs = isComplete(existing) ? existing.preferences : undefined;
+    const existingBot = isComplete(existing);
+    const basePrefs = existingBot ? existing.preferences : undefined;
     // 扫码人 open_id → 落成 owner+admin（与 CLI wizard 对齐）。
     const preferences = withOwnerAdmin(basePrefs, ownerOpenId);
-    if (!isComplete(existing)) preferences.newProjectDefaults = NEW_BOT_PROJECT_DEFAULTS;
+    if (!existingBot) {
+      preferences.newProjectDefaults = NEW_BOT_PROJECT_DEFAULTS;
+      preferences.access = { ...preferences.access, agentAccess: NEW_BOT_AGENT_ACCESS };
+    }
     if (input.defaultProjectBackend) preferences.defaultProjectBackend = input.defaultProjectBackend;
     const cfg = await buildEncryptedAccountConfig(appId, tenant, preferences);
     await saveConfig(cfg, files.configFile);

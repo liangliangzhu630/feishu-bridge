@@ -6,6 +6,7 @@ import type { AgentEvent, AgentInput } from '../src/agent/types';
 
 const fake = vi.hoisted(() => ({
   groupMode: 'single' as 'single' | 'multi',
+  allowedUsers: undefined as string[] | undefined,
   backend: { capabilities: { steer: true }, id: 'codex', listModels: vi.fn(async () => []), resumeThread: vi.fn(), startThread: vi.fn() },
   voice: vi.fn(async (_channel: unknown, msg: NormalizedMessage) => ({ text: '语音正文', voice: { messageId: msg.messageId, text: '语音正文', transcribed: true } })),
   live: vi.fn(),
@@ -19,7 +20,7 @@ vi.mock('../src/core/logger', () => ({ log: fake.log, withTrace: (_ctx: unknown,
 vi.mock('../src/agent', async (original) => ({ ...await original<object>(), createBackend: () => fake.backend }));
 vi.mock('../src/project/registry', async (original) => ({
   ...await original<object>(),
-  getProjectByChatId: async () => ({ name: 'test', chatId: 'chat', cwd: '/test', groupMode: fake.groupMode }),
+  getProjectByChatId: async () => ({ name: 'test', chatId: 'chat', cwd: '/test', groupMode: fake.groupMode, allowedUsers: fake.allowedUsers }),
 }));
 vi.mock('../src/bot/session-store', async (original) => ({
   ...await original<object>(),
@@ -46,7 +47,7 @@ vi.mock('../src/card/run-card-stream', () => ({
 }));
 vi.mock('../src/voice/inbound', async original => ({ ...await original<object>(), ingestVoice: fake.voice }));
 import { createOrchestrator } from '../src/bot/handle-message';
-import type { AppConfig } from '../src/config/schema';
+import { NEW_BOT_AGENT_ACCESS, type AppAccess, type AppConfig } from '../src/config/schema';
 
 function voiceResult(text: string, messageId = 'voice') {
   return { text, voice: { messageId, text, transcribed: true } };
@@ -96,12 +97,12 @@ function thread() {
 }
 let orchestrator: ReturnType<typeof createOrchestrator>;
 let seq = 0;
-function message(text: string): NormalizedMessage {
+function message(text: string, overrides: Partial<NormalizedMessage> = {}): NormalizedMessage {
   return { messageId: `msg-${++seq}`, chatId: 'chat', chatType: 'group', threadId: 'topic',
-    content: text, senderId: 'owner', senderName: 'Owner', mentionedBot: true, createTime: Date.now(), rawContentType: 'text', resources: [], mentions: [], mentionAll: false };
+    content: text, senderId: 'owner', senderName: 'Owner', mentionedBot: true, createTime: Date.now(), rawContentType: 'text', resources: [], mentions: [], mentionAll: false, ...overrides };
 }
-function setup(policy: 'steer' | 'queue' = 'steer') {
-  const cfg: AppConfig = { accounts: { app: { id: 'app', secret: 'test', tenant: 'feishu' } }, preferences: { pendingPolicy: policy, access: { ownerOpenId: 'owner' }, completionReminder: { mode: 'manual' } } };
+function setup(policy: 'steer' | 'queue' = 'steer', access: AppAccess = { ownerOpenId: 'owner' }) {
+  const cfg: AppConfig = { accounts: { app: { id: 'app', secret: 'test', tenant: 'feishu' } }, preferences: { pendingPolicy: policy, access, completionReminder: { mode: 'manual' } } };
   const channel = { send: fake.send, rawClient: { im: { v1: { message: { get: async () => ({ data: { items: [{ thread_id: 'new-topic' }] } }) }, messageReaction: {
     create: async () => ({ data: {} }), delete: async () => ({}),
   } } } } };
@@ -111,6 +112,7 @@ function setup(policy: 'steer' | 'queue' = 'steer') {
 beforeEach(() => {
   vi.clearAllMocks();
   fake.groupMode = 'single';
+  fake.allowedUsers = undefined;
   fake.voice.mockReset().mockImplementation(async (_channel, msg) => voiceResult('语音正文', msg.messageId));
   fake.backend.capabilities.steer = true;
   fake.final.mockReset().mockResolvedValue(true);
@@ -124,6 +126,49 @@ afterEach(async () => {
 });
 // Keep synchronization polling well below the injected 150ms steer deadline.
 const until = (check: () => void) => vi.waitFor(check, { interval: 5 });
+
+describe('restricted Agent access at message intake', () => {
+  const access: AppAccess = { ownerOpenId: 'owner', admins: ['admin'], agentAccess: NEW_BOT_AGENT_ACCESS };
+
+  it('silently rejects a member and another administrator with an empty project allowlist', async () => {
+    const run = thread();
+    fake.backend.resumeThread.mockResolvedValue(run.t);
+    const o = setup('steer', access);
+    await o.onMessage(message('guest task', { senderId: 'guest', rawContentType: 'audio' }));
+    await o.onMessage(message('admin task', { senderId: 'admin' }));
+    await o.onMessage(message('admin DM', { senderId: 'admin', chatType: 'p2p' }));
+    expect(fake.voice).not.toHaveBeenCalled();
+    expect(fake.backend.resumeThread).not.toHaveBeenCalled();
+    expect(fake.backend.startThread).not.toHaveBeenCalled();
+    expect(fake.send).not.toHaveBeenCalled();
+
+    await o.onMessage(message('owner task'));
+    await until(() => expect(run.consumed).toHaveLength(1));
+    expect(run.consumed[0]!.text).toContain('owner task');
+    run.turns[0]!.resolve();
+  });
+
+  it('requires a real @ from a listed member and uses the updated list on the next message', async () => {
+    const run = thread();
+    fake.backend.resumeThread.mockResolvedValue(run.t);
+    const o = setup('steer', access);
+    await o.onMessage(message('before grant', { senderId: 'guest' }));
+    fake.allowedUsers = ['guest'];
+    await o.onMessage(message('without @', { senderId: 'guest', mentionedBot: false }));
+    expect(fake.backend.resumeThread).not.toHaveBeenCalled();
+    expect(fake.send).not.toHaveBeenCalled();
+
+    await o.onMessage(message('after grant', { senderId: 'guest' }));
+    await until(() => expect(run.consumed).toHaveLength(1));
+    expect(run.consumed[0]!.text).toContain('after grant');
+
+    fake.allowedUsers = [];
+    await o.onMessage(message('after removal', { senderId: 'guest' }));
+    expect(fake.log.info).toHaveBeenCalledWith('intake', 'reject', expect.objectContaining({ reason: 'not_allowed' }));
+    expect(run.t.steer).not.toHaveBeenCalled();
+    run.turns[0]!.resolve();
+  });
+});
 
 describe('message queue lifecycle', () => {
   it('starts the follow-up when steer rejects after its original consumer has finished', async () => {

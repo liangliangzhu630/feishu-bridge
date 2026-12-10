@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type {
   EffortLevel,
   ModelInfo as ClaudeModelInfo,
@@ -45,6 +48,33 @@ const SDK_PKG = '@anthropic-ai/claude-agent-sdk';
  * of "claude backend = Claude Code in cwd"; revert to ['project'] (or drop 'user') if
  * that's undesirable. */
 const BRIDGE_SETTING_SOURCES: SettingSource[] = ['user', 'project'];
+
+function claudeModelName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const model = value.trim();
+  return model && model !== '<synthetic>' && model !== 'default' && model !== 'inherit' ? model : undefined;
+}
+
+async function readClaudeSettings(path: string): Promise<{ model?: unknown; env?: Record<string, unknown> } | undefined> {
+  try {
+    return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Read the local model selection before a transcript has a real assistant model. */
+async function readConfiguredClaudeModel(cwd?: string): Promise<string | undefined> {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+  const [user, project] = await Promise.all([
+    readClaudeSettings(join(configDir, 'settings.json')),
+    cwd ? readClaudeSettings(join(cwd, '.claude', 'settings.json')) : undefined,
+  ]);
+  const env = (key: string) => claudeModelName(project?.env?.[key] ?? user?.env?.[key] ?? process.env[key]);
+  const model = env('ANTHROPIC_MODEL') ?? claudeModelName(project?.model ?? user?.model);
+  const alias = model?.match(/^(opus|sonnet|haiku|fable)(?:\[1m\])?$/i)?.[1];
+  return alias ? env('ANTHROPIC_DEFAULT_' + alias.toUpperCase() + '_MODEL') ?? model : model;
+}
 
 /**
  * Env for the SDK's spawned CLI. The SDK does NOT merge with process.env, so we
@@ -300,7 +330,7 @@ export class ClaudeAgentBackend implements AgentBackend {
   }
 
   async readModelName(session?: Pick<ResumeThreadOptions, 'cwd' | 'sessionId' | 'model'>): Promise<string | undefined> {
-    if (!session) return undefined;
+    if (!session) return readConfiguredClaudeModel();
     try {
       const sdk = await this.sdkLoader();
       const messages = await sdk.getSessionMessages(session.sessionId, { dir: session.cwd });
@@ -308,15 +338,13 @@ export class ClaudeAgentBackend implements AgentBackend {
         const message = messages[i];
         if (message?.type !== 'assistant' || message.parent_tool_use_id != null) continue;
         if ('parent_agent_id' in message && message.parent_agent_id != null) continue;
-        const value = (message.message as { model?: unknown } | undefined)?.model;
-        const model = typeof value === 'string' ? value.trim() : '';
-        if (model && model !== '<synthetic>' && model !== 'default') return model;
+        const model = claudeModelName((message.message as { model?: unknown } | undefined)?.model);
+        if (model) return model;
       }
     } catch {
       // The SDK or its native transcript may be unavailable in the console process.
     }
-    const saved = typeof session.model === 'string' ? session.model.trim() : '';
-    return saved && saved !== 'default' ? saved : undefined;
+    return claudeModelName(session.model) ?? readConfiguredClaudeModel(session.cwd);
   }
 
   async readSessionTitle(cwd: string, sessionId: string): Promise<string | undefined> {

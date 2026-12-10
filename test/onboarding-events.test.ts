@@ -1,15 +1,20 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventDiagnosis } from '../src/utils/event-diagnosis';
-import { ensureOnboarded, announceEventsWhenLive } from '../src/bot/onboarding';
+import { ensureOnboarded, announceEventsWhenLive, registerNewBot } from '../src/bot/onboarding';
 import { runStart } from '../src/cli/commands/daemon';
+import { NEW_BOT_AGENT_ACCESS } from '../src/config/schema';
+import type { AppConfig } from '../src/config/schema';
 
 const mocks = vi.hoisted(() => ({
   diagnosis: vi.fn<() => Promise<EventDiagnosis>>(),
   poll: vi.fn<() => Promise<EventDiagnosis | null>>(),
   validate: vi.fn(),
   install: vi.fn(),
+  loadConfig: vi.fn(),
+  saveConfig: vi.fn(),
+  wizard: vi.fn(),
   open: vi.fn(() => { throw new Error('unexpected browser'); }),
-  prompt: vi.fn(() => { throw new Error('unexpected stdin prompt'); }),
+  prompt: vi.fn<() => { question: () => Promise<string>; close: () => void }>(() => { throw new Error('unexpected stdin prompt'); }),
 }));
 vi.mock('node:readline/promises', () => ({ createInterface: mocks.prompt }));
 vi.mock('../src/utils/open-url', () => ({ openUrl: mocks.open }));
@@ -20,10 +25,17 @@ vi.mock('../src/utils/event-diagnosis', async (original) => ({
 }));
 vi.mock('../src/utils/feishu-auth', () => ({ validateAppCredentials: mocks.validate }));
 vi.mock('../src/startup/preflight', () => ({
-  getStartupPreflight: async () => ({ nodeOk: true }),
+  getStartupPreflight: async () => ({ nodeOk: true, backends: [], defaultBackend: 'codex-appserver' }),
   printStartupPreflight: vi.fn(),
 }));
-vi.mock('../src/config/store', () => ({ loadConfig: async () => ({ accounts: { app: { id: 'cli_test', secret: 'test', tenant: 'feishu' } } }) }));
+vi.mock('../src/config/store', () => ({
+  loadConfig: mocks.loadConfig,
+  saveConfig: mocks.saveConfig,
+  buildEncryptedAccountConfig: async (id: string, tenant: 'feishu', preferences: AppConfig['preferences']) => ({
+    accounts: { app: { id, tenant, secret: 'mock-secret' } },
+    preferences,
+  } satisfies AppConfig),
+}));
 vi.mock('../src/config/secret-resolver', () => ({ resolveAppSecret: async () => 'test' }));
 vi.mock('../src/config/keystore', () => ({ setSecret: vi.fn() }));
 // 迁移标记指向一个不存在的路径：start 的入口闸读不到标记，照常往下走。
@@ -31,12 +43,13 @@ vi.mock('../src/config/paths', () => ({
   useBotDir: vi.fn(),
   paths: { vonvonMigrationFile: '/nonexistent-bridge-dir-for-test/vonvon-migration.json' },
 }));
-vi.mock('../src/bot/wizard', () => ({ runRegistrationWizard: vi.fn() }));
+vi.mock('../src/bot/wizard', () => ({ runRegistrationWizard: mocks.wizard }));
 vi.mock('../src/config/bots', () => {
   const bot = { name: 'test', appId: 'cli_test', tenant: 'feishu', active: true };
   return {
     ensureRegistry: async () => ({ bots: [bot] }), loadBots: async () => ({ bots: [bot] }),
     currentBot: () => bot, findBot: () => bot, activeBots: () => [bot],
+    addBot: async () => undefined, uniqueName: (_reg: unknown, name: string) => name,
   };
 });
 vi.mock('../src/core/logger', () => ({ log: { info: vi.fn(), fail: vi.fn() } }));
@@ -54,6 +67,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.loadConfig.mockResolvedValue({ accounts: { app: { id: 'cli_test', secret: 'test', tenant: 'feishu' } } });
   mocks.validate.mockResolvedValue({ ok: true, botName: 'test', missingScopes: [] });
   mocks.install.mockResolvedValue({ platformName: 'test', installed: true, running: true });
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -64,6 +78,27 @@ const output = () => vi.mocked(console.log).mock.calls.map((args) => args.join('
 const healthy: EventDiagnosis = { state: 'ok', version: '1.0', missingRequired: [], missingOptional: [] };
 
 describe('automatic event checks during startup', () => {
+  it('defaults a bot created by the terminal wizard to owner and allowlist access', async () => {
+    const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    try {
+      mocks.prompt.mockReturnValueOnce({ question: async () => '', close: () => undefined });
+      mocks.loadConfig.mockResolvedValueOnce({ accounts: { app: { id: '', secret: '', tenant: 'feishu' } } });
+      mocks.wizard.mockResolvedValueOnce({
+        accounts: { app: { id: 'cli_newbot', secret: 'test', tenant: 'feishu' } },
+        preferences: { access: { ownerOpenId: 'ou_owner', admins: ['ou_owner'] } },
+      });
+      mocks.diagnosis.mockResolvedValueOnce(healthy);
+
+      const result = await registerNewBot('new');
+      expect(result?.cfg.preferences?.access).toMatchObject({ ownerOpenId: 'ou_owner', agentAccess: NEW_BOT_AGENT_ACCESS });
+      expect(mocks.saveConfig).toHaveBeenCalledWith(result?.cfg);
+    } finally {
+      if (stdoutTty) Object.defineProperty(process.stdout, 'isTTY', stdoutTty);
+      else Reflect.deleteProperty(process.stdout, 'isTTY');
+    }
+  });
+
   it.each<EventDiagnosis>([
     healthy,
     { state: 'missing', version: '1.0', missingRequired: ['im.message.receive_v1'] },

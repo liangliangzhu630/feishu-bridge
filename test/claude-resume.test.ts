@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createBackend } from '../src/agent';
 import { ClaudeAgentBackend, type ClaudeSdkFacade } from '../src/agent/claude-agent/backend';
@@ -52,5 +55,38 @@ describe('claude-agent /resume 历史发现（文件系统读，无网络）', (
     await expect(backend.readModelName({ cwd: process.cwd(), sessionId: 'session-id', model: 'default' }))
       .resolves.toBe('current-model');
     expect(sdk.query).not.toHaveBeenCalled();
+  });
+
+  it('reads the configured model for a new bot before its first assistant response', async () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'bridge-claude-model-'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+    vi.stubEnv('ANTHROPIC_MODEL', undefined);
+    const sdk: ClaudeSdkFacade = {
+      query: vi.fn(), listSessions: vi.fn(), getSessionInfo: vi.fn(), renameSession: vi.fn(),
+      getSessionMessages: vi.fn(async () => []),
+    };
+    const loadSdk = vi.fn(async () => sdk);
+    const backend = new ClaudeAgentBackend(loadSdk);
+    const projectSettingsDir = join(configDir, 'project', '.claude');
+    const session = { cwd: join(configDir, 'project'), sessionId: 'session-id', model: 'default' };
+    try {
+      writeFileSync(join(configDir, 'settings.json'), JSON.stringify({
+        model: 'ignored-by-env', env: { ANTHROPIC_MODEL: 'local-default-model' },
+      }));
+      await expect(backend.readModelName()).resolves.toBe('local-default-model');
+      expect(loadSdk).not.toHaveBeenCalled();
+      await expect(backend.readModelName(session)).resolves.toBe('local-default-model');
+
+      mkdirSync(projectSettingsDir, { recursive: true });
+      writeFileSync(join(projectSettingsDir, 'settings.json'), JSON.stringify({
+        env: { ANTHROPIC_MODEL: 'sonnet', ANTHROPIC_DEFAULT_SONNET_MODEL: 'project-model' },
+      }));
+      await expect(backend.readModelName(session)).resolves.toBe('project-model');
+      await expect(backend.readModelName({ ...session, model: 'saved-model' })).resolves.toBe('saved-model');
+      expect(sdk.query).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(configDir, { recursive: true, force: true });
+    }
   });
 });

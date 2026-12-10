@@ -45,7 +45,8 @@ import { registerBotFromCredentials } from '../src/bot/register-bot';
 import { getSecret } from '../src/config/keystore';
 import { activeBots, loadBots, saveBots } from '../src/config/bots';
 import { botPaths, paths } from '../src/config/paths';
-import { secretKeyForApp } from '../src/config/schema';
+import { NEW_BOT_AGENT_ACCESS, secretKeyForApp } from '../src/config/schema';
+import { saveConfig } from '../src/config/store';
 
 const okValidate = vi.fn(async () => ({
   ok: true as const,
@@ -124,7 +125,9 @@ describe('registerBotFromCredentials · 注册落盘', () => {
     const cfgRaw = readFileSync(botPaths('cli_alpha12345').configFile, 'utf8');
     expect(cfgRaw).not.toContain('super-secret-value');
     expect(cfgRaw).toContain('exec');
-    expect(JSON.parse(cfgRaw).preferences.newProjectDefaults).toEqual({ mode: 'full', network: true });
+    const saved = JSON.parse(cfgRaw);
+    expect(saved.preferences.newProjectDefaults).toEqual({ mode: 'full', network: true });
+    expect(saved.preferences.access.agentAccess).toBe(NEW_BOT_AGENT_ACCESS);
 
     // 注册表 + 唯一短名
     const reg = await loadBots();
@@ -227,5 +230,24 @@ describe('registerBotFromCredentials · ownerOpenId（扫码人 = owner+admin）
     );
     const cfg = JSON.parse(readFileSync(botPaths('cli_dupowner99').configFile, 'utf8'));
     expect(cfg.preferences.access.admins.filter((a: string) => a === 'ou_o')).toHaveLength(1);
+    expect(cfg.preferences.access.agentAccess).toBe(NEW_BOT_AGENT_ACCESS);
+  });
+
+  it('preserves the existing access policy when re-registering a legacy bot', async () => {
+    const appId = 'cli_legacy123';
+    const { configFile } = botPaths(appId);
+    await saveConfig({
+      accounts: { app: { id: appId, secret: 'old', tenant: 'feishu' } },
+      preferences: { access: { ownerOpenId: 'ou_scanner', admins: ['ou_admin'] } },
+    }, configFile);
+
+    const result = await registerBotFromCredentials(
+      { appId, appSecret: 'new', tenant: 'feishu', ownerOpenId: 'ou_scanner' },
+      okValidate,
+    );
+    expect(result.ok).toBe(true);
+    const cfg = JSON.parse(readFileSync(configFile, 'utf8'));
+    expect(cfg.preferences.access.agentAccess).toBeUndefined();
+    expect(cfg.preferences.access.admins).toContain('ou_admin');
   });
 });

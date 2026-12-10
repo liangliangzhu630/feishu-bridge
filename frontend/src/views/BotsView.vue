@@ -25,7 +25,7 @@
         </el-table-column>
         <el-table-column prop="modelName" label="当前模型" min-width="170" show-overflow-tooltip>
           <template #header>
-            <el-tooltip content="显示默认 Agent 最近会话的模型，Harness 显示本机配置的模型。" placement="top">
+            <el-tooltip content="显示默认 Agent 最近会话的模型。Claude 暂无会话模型时显示本机配置，Harness 显示本机配置。" placement="top">
               <span>当前模型</span>
             </el-tooltip>
           </template>

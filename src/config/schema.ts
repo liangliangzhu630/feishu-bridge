@@ -73,6 +73,8 @@ export const COMPLETION_REMINDER_LONG_TASK_DEFAULT_MINUTES = 3;
  */
 export type ModelDisplayMode = 'off' | 'running' | 'always';
 
+export const NEW_BOT_AGENT_ACCESS = 'owner-and-allowlist' as const;
+
 /**
  * Access control (see design §5):
  *   ownerOpenId   — 扫码注册者(owner)。恒为 admin、不可删；即使 admins 为空也仍是 admin。
@@ -85,6 +87,8 @@ export interface AppAccess {
   /** 扫码注册者的 open_id；恒为 admin，不可删；admins 增删不影响它。 */
   ownerOpenId?: string;
   admins?: string[];
+  /** 所有者与项目白名单成员可调用 Agent。缺省沿用已有机器人的项目授权规则。 */
+  agentAccess?: typeof NEW_BOT_AGENT_ACCESS;
   /** @deprecated 已由项目级 Project.allowedUsers 取代；保留仅为兼容旧 config 解析，不再读取。 */
   allowedUsers?: string[];
   allowedChats?: string[];
@@ -348,24 +352,38 @@ export function resolveOwner(cfg: AppConfig): string | undefined {
   return access?.ownerOpenId ?? access?.admins?.[0];
 }
 
+export function isBotOwner(cfg: AppConfig, senderId: string): boolean {
+  return Boolean(senderId) && senderId === resolveOwner(cfg);
+}
+
 /** True when `senderId` is the owner or an admin (may DM / create project /
  * destructive). Owner 恒为 admin、不受 admins 增删影响；admins 为空时仅 owner 是 admin。 */
 export function isAdmin(cfg: AppConfig, senderId: string): boolean {
   if (!senderId) return false;
-  if (senderId === resolveOwner(cfg)) return true;
+  if (isBotOwner(cfg, senderId)) return true;
   return Boolean(cfg.preferences?.access?.admins?.includes(senderId));
 }
 
-/** True when `senderId` may make the bot respond in a project group. admin/owner
- * 恒豁免；项目白名单空/缺省 = 所有人。project 用结构化 Pick 类型避免 schema→registry
- * 循环依赖。 */
+export function requiresAgentAllowlist(cfg: AppConfig): boolean {
+  return cfg.preferences?.access?.agentAccess === NEW_BOT_AGENT_ACCESS;
+}
+
+/** 私聊任务、文档评论和 Agent 授权管理在严格模式下只接受所有者操作。 */
+export function hasAgentAdminAccess(cfg: AppConfig, senderId: string): boolean {
+  return requiresAgentAllowlist(cfg) ? isBotOwner(cfg, senderId) : isAdmin(cfg, senderId);
+}
+
+/** 新机器人仅允许所有者和本项目白名单成员。旧配置继续按原项目权限判断。 */
 export function isUserAllowedInProject(
   cfg: AppConfig,
   project: { allowedUsers?: string[] } | undefined,
   senderId: string,
 ): boolean {
-  if (isAdmin(cfg, senderId)) return true;
   const list = project?.allowedUsers;
+  if (requiresAgentAllowlist(cfg)) {
+    return hasAgentAdminAccess(cfg, senderId) || Boolean(senderId && list?.includes(senderId));
+  }
+  if (isAdmin(cfg, senderId)) return true;
   if (!list || list.length === 0) return true;
   return list.includes(senderId);
 }

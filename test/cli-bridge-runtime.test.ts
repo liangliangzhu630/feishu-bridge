@@ -15,7 +15,7 @@ vi.mock('../src/core/logger', () => ({
 
 import { createOrchestrator, type CliBridgeRuntimeHooks } from '../src/bot/handle-message';
 import { CLI } from '../src/cli-bridge/cards';
-import type { AppConfig } from '../src/config/schema';
+import { NEW_BOT_AGENT_ACCESS, type AppConfig } from '../src/config/schema';
 import { saveConfig } from '../src/config/store';
 
 function cfg(enabled: boolean): AppConfig {
@@ -71,6 +71,28 @@ function cliBridge(overrides: Partial<CliBridgeRuntimeHooks> = {}): CliBridgeRun
 describe('cli bridge runtime settings', () => {
   beforeEach(() => {
     vi.mocked(saveConfig).mockReset().mockResolvedValue(undefined);
+  });
+
+  it('only forwards local CLI replies from the owner when the bot requires an allowlist', async () => {
+    const appCfg = cfg(true);
+    appCfg.preferences!.access = {
+      ownerOpenId: 'ou_owner', admins: ['ou_admin'], agentAccess: NEW_BOT_AGENT_ACCESS,
+    };
+    const forward = vi.fn(() => true);
+    const orchestrator = createOrchestrator(channel(), appCfg, '/repo', cliBridge({ onMessage: forward }));
+    const reply = {
+      messageId: 'reply', chatId: 'chat', chatType: 'p2p' as const, senderId: 'ou_admin', senderName: 'Admin',
+      replyToMessageId: 'task-card', content: '继续', rawContentType: 'text', createTime: Date.now(),
+      mentionedBot: false, mentionAll: false, mentions: [], resources: [],
+    };
+    try {
+      await orchestrator.onMessage(reply);
+      expect(forward).not.toHaveBeenCalled();
+      await orchestrator.onMessage({ ...reply, messageId: 'owner-reply', senderId: 'ou_owner' });
+      expect(forward).toHaveBeenCalledOnce();
+    } finally {
+      await orchestrator.shutdown();
+    }
   });
 
   it('starts the runtime service when Local agents is enabled from settings', async () => {
