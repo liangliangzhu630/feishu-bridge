@@ -542,7 +542,7 @@ export class CodexAppServerBackend implements AgentBackend {
       return {
         ok: false,
         version: null,
-        hint: '未找到。设置 CODEX_BIN，或安装 @openai/codex，或装 Codex.app',
+        hint: '未找到 Codex CLI。请安装 Codex CLI，或通过 CODEX_BIN 指定本机程序。',
       };
     }
     const version = await codexVersionAsync(bin, probe);

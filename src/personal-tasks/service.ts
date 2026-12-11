@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { ownerMentions, parseMessage, validateAction } from './parse';
+import { matchesTaskSource, parseMessage, validateAction } from './parse';
 import { TaskStore } from './store';
-import type { Action, Fields, Identity, MentionRecord, Source, State, Status, Target, Task, Token } from './types';
+import type { Action, Fields, Identity, MentionRecord, Source, State, Status, Target, Task, TaskSource, Token } from './types';
 
 const MINUTE = 60_000;
 const POLL_MS = 15_000;
@@ -117,7 +117,10 @@ export class PersonalTasks {
       if (this.valid(state)) {
         try { await this.scan(); } finally { this.watch(this.pump()); }
         const latest = await this.store.read();
-        if (latest.cursor && this.now() - latest.cursor > MINUTE) delay = 1000;
+        const direct = latest.directScan;
+        const stalled = latest.cursor && this.now() - latest.cursor > MINUTE;
+        const directBacklog = direct && !direct.diagnostic && this.now() - direct.cursor > MINUTE;
+        if (stalled || directBacklog) delay = 1000;
       }
     } catch (error) {
       delay = MINUTE;
@@ -163,12 +166,18 @@ export class PersonalTasks {
         if (identity.owner !== this.d.owner()) throw new Error('授权账号不是此机器人的所有者');
         await this.creds(() => this.d.tokens.write(token));
         await this.store.edit(s => {
+          const since = this.now();
           if (s.auth?.account !== identity.account) {
-            s.cursor = this.now();
-            s.auth = { ...identity, since: s.cursor };
+            s.cursor = since;
+            s.auth = { ...identity, since };
+            s.directScan = { since, cursor: since };
           } else {
             s.auth.owner = identity.owner;
+            // An existing group authorization starts accepting private tasks
+            // only from the authorization that requests the private scope.
+            s.directScan ??= { since, cursor: since };
           }
+          delete s.directScan.diagnostic;
           delete s.device;
           delete s.diagnostic;
         });
@@ -231,6 +240,7 @@ export class PersonalTasks {
         delete s.cursor;
         delete s.lastScan;
         delete s.diagnostic;
+        delete s.directScan;
         for (const task of s.tasks) {
           if (isActive(task.status)) transition(task, task.status === 'running' ? 'aborted' : 'cancelled', '本机已解除个人授权');
         }
@@ -252,8 +262,23 @@ export class PersonalTasks {
     const state = await this.store.read();
     if (!this.valid(state) || signal.aborted) return;
     const auth = state.auth!;
-    const cursor = state.cursor ?? auth.since;
-    const start = Math.max(auth.since, cursor - 5 * MINUTE);
+    const direct = state.directScan;
+    const [groupResult, directResult] = await Promise.allSettled([
+      this.scanWindow(auth, 'group', auth.since, state.cursor ?? auth.since, signal),
+      direct && this.scanWindow(auth, 'p2p', direct.since, direct.cursor, signal),
+    ]);
+    if (directResult.status === 'rejected' && !signal.aborted) {
+      await this.store.edit(s => {
+        if (!signal.aborted && this.valid(s, auth) && s.directScan?.since === direct?.since && s.directScan) {
+          s.directScan.diagnostic = explain(directResult.reason);
+        }
+      });
+    }
+    if (groupResult.status === 'rejected') throw groupResult.reason;
+  }
+
+  private async scanWindow(auth: NonNullable<State['auth']>, source: TaskSource, since: number, cursor: number, signal: AbortSignal) {
+    const start = Math.max(since, cursor - 5 * MINUTE);
     // Search accepts whole seconds. Only advance to the boundary actually
     // sent to Feishu, and wait for a full queryable interval after authorization.
     const end = Math.floor(Math.min(this.now(), cursor + 30 * MINUTE) / 1000) * 1000;
@@ -264,8 +289,8 @@ export class PersonalTasks {
     let complete = true;
     do {
       if (signal.aborted || this.d.owner() !== auth.owner) return;
-      const found = await this.d.source.search(token, start, end, page, signal);
-      if (!(await this.readAndRecord(found.ids, auth, token, end, signal))) complete = false;
+      const found = await this.d.source.search(token, start, end, page, signal, source);
+      if (!(await this.readAndRecord(found.ids, auth, token, end, signal, source, since))) complete = false;
       page = found.next;
       if (page && seen.has(page)) throw new Error('飞书分页标记重复，保留本次查询区间');
       if (page) seen.add(page);
@@ -274,6 +299,14 @@ export class PersonalTasks {
     if (!complete) throw new Error('部分候选消息原文、来源或提交人不可读，保留本次查询区间等待重试');
     await this.store.edit(current => {
       if (signal.aborted || !this.valid(current, auth)) return;
+      if (source === 'p2p') {
+        const direct = current.directScan;
+        if (direct?.since !== since) return;
+        direct.cursor = end;
+        direct.lastScan = this.now();
+        delete direct.diagnostic;
+        return;
+      }
       current.cursor = end;
       current.lastScan = this.now();
       delete current.diagnostic;
@@ -318,7 +351,8 @@ export class PersonalTasks {
     }
   }
 
-  private async readAndRecord(ids: string[], auth: NonNullable<State['auth']>, token: string, end: number, signal: AbortSignal) {
+  private async readAndRecord(ids: string[], auth: NonNullable<State['auth']>, token: string, end: number, signal: AbortSignal,
+    source: TaskSource = 'group', since = auth.since) {
     const state = await this.store.read();
     if (!this.valid(state, auth) || signal.aborted) return false;
     const known = (s: State) => new Set([...s.tasks, ...s.ignored].filter(t => t.account === auth.account).map(t => t.id));
@@ -329,6 +363,7 @@ export class PersonalTasks {
     const messages = new Map(items.map(m => [m.message_id, m]));
     return this.store.edit(async current => {
       if (!this.valid(current, auth) || signal.aborted) return false;
+      if (source === 'p2p' && current.directScan?.since !== since) return false;
       const currentDecisions = known(current);
       let complete = true;
       for (const id of unread) {
@@ -340,7 +375,7 @@ export class PersonalTasks {
           complete = false;
           continue;
         }
-        if (created < auth.since || created > end || !ownerMentions(message, auth.owner).length) continue;
+        if (created < since || created > end || !matchesTaskSource(message, auth.owner, source)) continue;
         if (!message.body?.content) {
           complete = false;
           continue;
@@ -348,11 +383,11 @@ export class PersonalTasks {
         const ref: MentionRecord = {
           id, account: auth.account, owner: auth.owner, sender: message.sender.id, chat: message.chat_id, created,
         };
-        const fields = parseMessage(message, auth.owner, current.templates);
+        const fields = parseMessage(message, auth.owner, current.templates, source);
         if (!fields) {
-          current.ignored.push(ref);
+          if (source === 'group') current.ignored.push(ref);
         } else if (await this.store.claim(auth.account, id)) {
-          const task: Task = { ...ref, ...fields, status: 'queued', reports: [] };
+          const task: Task = { ...ref, ...fields, ...(source === 'p2p' && { source }), status: 'queued', reports: [] };
           transition(task, 'queued');
           current.tasks.push(task);
         }
@@ -396,7 +431,7 @@ export class PersonalTasks {
       const shouldRun = await this.store.edit(s => {
         const live = find(s);
         if (!live || live.status !== 'queued' || !this.valid(s, identity) || signal.aborted) return;
-        const fields = parseMessage(raw, task.owner, s.templates);
+        const fields = parseMessage(raw, task.owner, s.templates, live.source);
         if (!fields || raw.sender?.id !== task.sender || raw.chat_id !== task.chat || (Object.keys(fields) as (keyof Fields)[]).some(k => fields[k] !== task[k])) {
           transition(live, 'cancelled', '原任务已修改、撤回或不再符合模板');
           return;

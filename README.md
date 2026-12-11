@@ -12,14 +12,14 @@
 
 🌐 **官网：<https://vonvon.bot>**
 
-> 把飞书 / Lark 桥接到本机的 [Codex](https://github.com/openai/codex)、[Claude Code](https://www.anthropic.com/claude-code) 或 DeepSeek Harness。在群里 @ 机器人，或由管理员发起私聊任务，结果通过流式 Markdown 卡片返回。
+> 把飞书 / Lark 桥接到本机的 [Codex](https://github.com/openai/codex)、[Claude Code](https://www.anthropic.com/claude-code)、DeepSeek Harness 或 Cursor CLI。在群里 @ 机器人，或由管理员发起私聊任务，结果通过流式 Markdown 卡片返回。
 >
 > 每个项目绑定一个工作目录。多话题群按话题划分会话，单会话群和管理员私聊各使用一条连续会话。
 
 > 🎀 **想先看它在飞书里长啥样、能干嘛？** 看这篇图文介绍 👉 [《让 Codex 当你飞书里的同事》](https://my.feishu.cn/docx/AFKNdf4QaooL5OxSR8bc5H7vn7b)
 
 ```
-飞书群聊 / 私聊 ──长连接──▶ Bridge ──▶ Codex / Claude / DeepSeek Harness
+飞书群聊 / 私聊 ──长连接──▶ Bridge ──▶ Codex / Claude / DeepSeek Harness / Cursor CLI
        ▲                     │
        └── 流式 Markdown 卡片 ◀┘
 ```
@@ -36,7 +36,7 @@ feishu-codex-bridge web
 ```
 
 1. 打开命令打印的本机控制台链接。若页面处于只读预览，点击「启动」，等待页面跳转到后台服务的控制台。
-2. 点击「添加机器人」，选择该机器人的默认 Agent，然后用飞书或 Lark 扫码确认创建。扫码账号成为机器人的所有者和管理员，新机器人会加入启用列表。
+2. 点击「添加机器人」，选择该机器人的默认 Agent，然后用飞书或 Lark 扫码确认创建。飞书创建页默认填入 AgentBuddy，可在确认前修改。扫码账号成为机器人的所有者和管理员，新机器人会加入启用列表。
 3. 根据接入检测补齐权限和事件订阅，并在飞书开放平台发布应用版本。新机器人会在当前 Bridge 中立即启动长连接。
 4. 给机器人私聊发送一条测试任务。发送 `菜单` 或 `menu` 可打开项目管理菜单。后台服务运行后，可以关闭启动只读预览的终端命令。
 
@@ -68,9 +68,12 @@ feishu-codex-bridge web
 
 | 后端 | 本机准备 | 任务能力 |
 | --- | --- | --- |
-| **Codex**（`codex-appserver`） | 安装 Codex CLI 并完成认证。可用 `codex --version` 检查，或通过 `CODEX_BIN` 指定可执行文件。 | 支持目标、引导补充、上下文压缩和历史会话恢复。 |
-| **Claude Code**（`claude-agent`） | 使用 Claude Agent SDK，复用本机 Claude 的认证配置。缺少 SDK 时可在内嵌控制台的「后端 Agent」页面安装。 | 支持历史会话恢复、上下文压缩和 `/goal`。运行中补充的消息排到下一轮。 |
-| **DeepSeek Harness**（`dsh-acp`） | 安装本机 `dsh` 并配置模型，或设置 `DSH_BIN` 指定可执行文件。Windows 也会尝试查找已安装的 Harness 桌面版 CLI。 | 使用 ACP 接收文本任务，可传本地文件路径。项目使用「完全访问」。 |
+| **Codex**（`codex-appserver`） | 支持独立 CLI、包管理器安装的 CLI、Windows 桌面版导出的 CLI 和 macOS Codex.app 自带的 CLI。自定义位置可设置 `CODEX_BIN`。 | 支持目标、引导补充、上下文压缩和历史会话恢复。 |
+| **Claude Code**（`claude-agent`） | 可复用本机原生或包管理器安装的 Claude Code，也可通过 `CLAUDE_BIN` 指定入口。Bridge 需要 Claude Agent SDK，可在控制台下载。未找到本机 CLI 时使用 SDK 自带版本。 | 支持历史会话恢复、上下文压缩和 `/goal`。运行中补充的消息排到下一轮。 |
+| **DeepSeek Harness**（`dsh-acp`） | 支持独立 `dsh` 和 Windows、macOS 桌面版附带的 CLI。Windows 自定义安装目录可从应用注册信息查找，也可设置 `DSH_BIN`。 | 使用 ACP 接收文本任务，可传本地文件路径。项目使用「完全访问」。 |
+| **Cursor CLI**（`cursor-acp`） | 支持旧版 `cursor-agent` 和新版 Grok Build 的 `grok`。安装并登录后可通过 `PATH` 或常用安装目录自动发现，也可设置 `CURSOR_AGENT_BIN` 指定入口。 | 使用 ACP 在项目目录运行文本任务，支持流式回复和取消。CLI 提供会话加载能力时可续用已保存的话题会话。项目使用「完全访问」。 |
+
+Bridge 优先使用指定入口，然后查找 `PATH` 和常见的用户安装目录，包括 npm、pnpm、WinGet 和 Homebrew 的命令目录。自定义安装可给上表对应的环境变量填写可执行文件的完整路径。Windows 支持 `.exe`、`.cmd`、`.bat` 和符合系统执行策略的 `.ps1` 入口。Agent 安装在 WSL 内时，在同一个 WSL 发行版中运行 Bridge。
 
 注册时选择的默认 Agent 用于新建项目的预选和首次私聊建项目。新建群项目时也可以单独选择后端，已有项目按各自的配置执行。可在内嵌控制台的「后端 Agent」检查各后端的可用状态。
 
@@ -80,7 +83,7 @@ feishu-codex-bridge web
 
 ## 💬 使用
 
-**个人群任务**可在「机器人管理 → 个人任务」授权启用。Bridge 自动在账号可读的群里筛选真实 @ 所有者的任务单，无需逐个添加群。项目号、平台、更新点和验收标准均为必填。校验通过后使用该机器人的默认 Agent，以完全访问权限执行。未配置默认 Agent 时按 Codex → Claude → Harness 探测。结果由机器人私聊所有者。 [授权步骤和消息样例](docs/design/feishu-task-to-local-agent-flow.md)
+**个人任务**可在「机器人管理 → 个人任务」授权启用。群成员在任务单里真实 @ 所有者，或直接把任务单私聊给所有者，都能进入筛选。项目号、平台、更新点和验收标准均为必填。校验通过后使用该机器人的默认 Agent，以完全访问权限执行。未配置默认 Agent 时按 Codex → Claude → Harness 探测。结果由机器人私聊所有者。 [授权步骤和消息样例](docs/design/feishu-task-to-local-agent-flow.md)
 
 ### 私聊发任务或打开菜单
 
@@ -161,7 +164,7 @@ Bridge 的本地状态位于 `~/.feishu-codex-bridge/`，包括机器人注册�
 | --- | --- |
 | **Codex** | macOS 和原生 Windows 可用只读、读写和完全访问。Linux / WSL 上的 Bridge 会拒绝启动配置为只读或读写的 Codex 任务。 |
 | **Claude Code** | 原生 Windows 仅支持完全访问。macOS、Linux / WSL 的只读和读写依赖 Claude SDK 的操作系统沙箱。沙箱无法启动时任务会失败。Claude 在沙箱档仍可能读取项目目录外的文件。 |
-| **DeepSeek Harness** | 仅支持完全访问。 |
+| **DeepSeek Harness、Cursor CLI** | 仅支持完全访问。 |
 
 通过网页或终端扫码新建的机器人，默认仅扫码的所有者可调用 Agent。所有者可私聊机器人打开「菜单 → 项目列表 → 设置 → 响应白名单」授权本项目成员。名单成员需要在该群 @ 机器人才能发起任务。清空名单后，该项目恢复仅所有者可用。此前创建的机器人继续按原有授权配置运行。
 

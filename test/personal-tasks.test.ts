@@ -7,7 +7,7 @@ import { PersonalTasks, type Dependencies, type Runner } from '../src/personal-t
 import { TaskStore } from '../src/personal-tasks/store';
 import { personalRunner } from '../src/personal-tasks/runner';
 import { feishuSource } from '../src/personal-tasks/feishu';
-import type { Fields, Message, Source, Target, Token } from '../src/personal-tasks/types';
+import type { Fields, Message, Source, Target, TaskSource, Token } from '../src/personal-tasks/types';
 import { Semaphore } from '../src/bot/watchdog';
 import type { AgentEvent, AgentThread } from '../src/agent/types';
 
@@ -21,6 +21,9 @@ const message = (id = 'om_1', overrides: Partial<Message> = {}): Message => ({
   body: { content: JSON.stringify({ text: '@_user_1\n' + example }) }, ...overrides,
 });
 const content = (text: string) => ({ content: JSON.stringify({ text }) });
+const directMessage = (id: string, overrides: Partial<Message> = {}) => message(id, {
+  chat_type: 'p2p', chat_id: 'oc_direct', mentions: [], body: content(example), ...overrides,
+});
 describe('personal task format', () => {
   it('parses the documented example and free-form multiline values', async () => {
     const doc = await readFile(join(process.cwd(), 'docs/design/feishu-task-to-local-agent-flow.md'), 'utf8');
@@ -74,7 +77,10 @@ async function fixture(injected?: Runner | ((cwd: string) => Runner)) {
     device: vi.fn(async () => ({ url: 'https://accounts.feishu.cn/example', code: 'display', privateCode: 'private-device', interval: 2, expires: now + 50000 })),
     exchange: vi.fn(async (): Promise<Token | 'pending' | 'slow_down'> => token),
     refresh: vi.fn(async () => token),
-    search: vi.fn(async (_a: string, _start: number, _end: number, _page?: string): Promise<{ ids: string[]; next?: string }> => ({ ids: [...msgs.keys()] })),
+    search: vi.fn(async (_a: string, _start: number, _end: number, _page?: string, _signal?: AbortSignal,
+      source: TaskSource = 'group'): Promise<{ ids: string[]; next?: string }> => ({
+      ids: [...msgs.values()].filter(m => (m.chat_type ?? 'group') === source).map(m => m.message_id),
+    })),
     read: vi.fn(async (_a: string, ids: string[]) => ids.flatMap(id => msgs.get(id) ?? [])),
   } satisfies Source;
   const run = vi.fn<Runner['run']>(async () => ({ status: 'done', text: '验收通过' }));
@@ -89,6 +95,67 @@ async function fixture(injected?: Runner | ((cwd: string) => Runner)) {
   return { store, service, deps, source, run, selectTarget, notify, target, msgs, dir, tick(ms = 60000) { now += ms; }, token };
 }
 describe('personal task intake with a temporary local data directory', () => {
+  it('runs a direct task from a peer without an @ and restricts the result to the owner', async () => {
+    const f = await fixture();
+    const since = base + 500;
+    await f.store.edit(s => { s.directScan = { since, cursor: since }; });
+    f.msgs.clear();
+    const candidates = [
+      // mget may omit the chat type. The P2P query establishes the source.
+      directMessage('om_direct', { chat_type: undefined }),
+      directMessage('self', { sender: { id: owner, id_type: 'open_id', sender_type: 'user' } }),
+      directMessage('bot', { sender: { id: 'cli_bot', sender_type: 'app' } }),
+      directMessage('plain', { body: content('稍后处理这个任务单') }),
+      directMessage('incomplete', { body: content(example.split('验收标准')[0]!) }),
+      directMessage('history', { create_time: String(since - 1) }),
+      directMessage('recalled', { deleted: true }),
+      directMessage('group', { chat_type: 'group' }),
+    ];
+    for (const m of candidates) f.msgs.set(m.message_id, m);
+    f.source.search.mockImplementation(async (_a, _s, _e, _p, _sig, source) => ({
+      ids: source === 'p2p' ? ['om_direct', ...f.msgs.keys()] : [],
+    }));
+    // A normal robot push cannot confer private-conversation provenance.
+    f.service.observePush('om_direct');
+    await f.service.scan(); await f.service.pump(); await f.service.flush();
+    await f.service.scan(); await f.service.pump();
+    const state = await f.store.read();
+    expect(state.tasks).toHaveLength(1);
+    expect(state.tasks[0]).toMatchObject({ id: 'om_direct', source: 'p2p', sender: 'ou_someone', ...fields, status: 'done' });
+    expect(state.directScan?.cursor).toBe(base + 30_000);
+    expect(state.ignored).toEqual([]);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.notify.mock.calls.length).toBeGreaterThan(0);
+    expect(f.notify.mock.calls.every(([to]) => to === owner)).toBe(true);
+  });
+
+  it('keeps private and group query progress independent when private access is unavailable', async () => {
+    const f = await fixture();
+    await f.store.edit(s => { s.directScan = { since: base, cursor: base }; });
+    const privateMessage = directMessage('om_private');
+    f.msgs.set(privateMessage.message_id, privateMessage);
+    let privateAllowed = false;
+    f.source.search.mockImplementation(async (_a, _s, _e, _p, _sig, source) => {
+      if (source !== 'p2p') return { ids: ['om_1'] };
+      if (!privateAllowed) throw new Error('缺少私聊读取权限');
+      return { ids: ['om_private'] };
+    });
+    await f.service.scan(); await f.service.pump();
+    const state = await f.store.read();
+    expect(state.cursor).toBe(base + 30000);
+    expect(state.directScan).toMatchObject({ cursor: base, diagnostic: '缺少私聊读取权限' });
+    expect(state.tasks.map(t => t.id)).toEqual(['om_1']);
+
+    privateAllowed = true;
+    f.tick(); await f.service.scan();
+    f.msgs.set('om_private', { ...privateMessage, deleted: true });
+    await f.service.pump();
+    const after = await f.store.read();
+    expect(after.tasks[1]).toMatchObject({ id: 'om_private', source: 'p2p', status: 'cancelled' });
+    expect(after.directScan?.diagnostic).toBeUndefined();
+    expect(f.run).toHaveBeenCalledOnce();
+  });
+
   it('automatically runs tasks from two unbound groups with arbitrary project and platform values', async () => {
     const f = await fixture();
     f.msgs.set('om_2', message('om_2', {
@@ -211,6 +278,7 @@ describe('personal task intake with a temporary local data directory', () => {
     const persisted = JSON.stringify(await f.store.read());
     for (const secret of ['dummy-access', 'dummy-refresh', 'private-device']) expect(persisted).not.toContain(secret);
     expect((await f.store.read()).cursor).toBe(base + 30000);
+    expect((await f.store.read()).directScan).toMatchObject({ since: base + 30000, cursor: base + 30000 });
     expect(validateAction({ kind: 'authorize' })).toEqual({ kind: 'authorize' });
   }, 20000);
   it('remains entirely local and silent before opt-in', async () => {
@@ -229,6 +297,7 @@ describe('Feishu wire contract and existing Agent adapter', () => {
       const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
       if (u.pathname.endsWith('device_authorization')) {
         expect(u.host).toBe('accounts.feishu.cn'); expect(String(init?.body)).toContain('offline_access');
+        expect(new URLSearchParams(String(init?.body)).get('scope')?.split(' ')).toContain('im:message.p2p_msg:get_as_user');
         return json({ verification_uri: 'https://accounts.feishu.cn/test', user_code: 'public', device_code: 'private' });
       }
       if (u.pathname === '/oauth/v3/token') return json({ access_token: 'u', refresh_token: 'r', expires_in: 3600 });
@@ -237,8 +306,12 @@ describe('Feishu wire contract and existing Agent adapter', () => {
       if (u.pathname.endsWith('/search')) {
         expect(u.searchParams.get('page_token')).toBe('page');
         const body = JSON.parse(String(init?.body));
-        expect(body.filter).toEqual({ is_at_me: true, from_types: ['user'], chat_type: 'group',
-          time_range: { start_time: '1970-01-01T00:00:00+00:00', end_time: '1970-01-01T00:00:01+00:00' } });
+        const time_range = { start_time: '1970-01-01T00:00:00+00:00', end_time: '1970-01-01T00:00:01+00:00' };
+        if (body.query === '任务单') {
+          expect(body.filter).toEqual({ from_types: ['user'], chat_type: 'p2p', time_range });
+          return json({ code: 0, data: { items: [{ meta_data: { message_id: 'om_direct' } }], has_more: false } });
+        }
+        expect(body).toEqual({ query: '', filter: { is_at_me: true, from_types: ['user'], chat_type: 'group', time_range } });
         return json({ code: 0, data: { items: [{ meta_data: { message_id: 'om_2' } }], has_more: true, page_token: 'next' } });
       }
       expect(u.pathname).toBe('/open-apis/im/v1/messages/mget');
@@ -251,6 +324,7 @@ describe('Feishu wire contract and existing Agent adapter', () => {
     expect(await src.exchange('private')).toMatchObject({ access: 'u' });
     expect((await src.identity('u')).owner).toBe(owner);
     expect(await src.search('u', 410, 1620, 'page')).toEqual({ ids: ['om_2'], next: 'next' });
+    expect(await src.search('u', 410, 1620, 'page', undefined, 'p2p')).toEqual({ ids: ['om_direct'] });
     expect(await src.read('u', ['om_1','om_2'])).toEqual([message()]);
   });
   it('reports rejected parameter names without including echoed request values', async () => {
@@ -304,15 +378,17 @@ describe('Feishu wire contract and existing Agent adapter', () => {
     expect((await f.store.read()).tasks[0]).toMatchObject({ status: 'done', result: '验收通过', backend: id });
     expect(f.notify.mock.calls.every(([to]) => to === owner)).toBe(true);
   });
-  it('uses the default Agent of each authorized bot when all three Agents are available', async () => {
+  it('uses the default Agent of each authorized bot when other Agents are also available', async () => {
     const backendFor = vi.fn((id: string) => ({ id, isAvailable: async () => true, startThread: vi.fn() }));
     const signal = new AbortController().signal;
     const cwd = await realpath(tmpdir());
     const claudeBot = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'claude-agent');
     const harnessBot = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'dsh-acp');
+    const cursorBot = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'cursor-acp');
     expect(await claudeBot.selectTarget(signal)).toEqual({ cwd, backend: 'claude-agent' });
     expect(await harnessBot.selectTarget(signal)).toEqual({ cwd, backend: 'dsh-acp' });
-    expect(backendFor.mock.calls).toEqual([['claude-agent'], ['dsh-acp']]);
+    expect(await cursorBot.selectTarget(signal)).toEqual({ cwd, backend: 'cursor-acp' });
+    expect(backendFor.mock.calls).toEqual([['claude-agent'], ['dsh-acp'], ['cursor-acp']]);
   });
   it('keeps a task queued when its bot’s default Agent is unavailable', async () => {
     const backendFor = vi.fn((id: string) => ({ id, isAvailable: async () => id === 'codex-appserver', startThread: vi.fn() }));

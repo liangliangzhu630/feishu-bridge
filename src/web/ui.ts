@@ -1168,6 +1168,21 @@ ${UI_PURE_JS}
     var h = el('h2'); h.appendChild(document.createTextNode('📜 实时日志 '));
     var lstatus = el('span', 'right note', logState.status); lstatus.id = 'logStatus';
     h.appendChild(lstatus); card.appendChild(h);
+    var exportBtn = el('button', 'btn sm', '导出日志 TXT');
+    var exported = el('div');
+    exportBtn.onclick = function () {
+      exportBtn.disabled = true;
+      fetch('/api/logs/export', { method: 'POST' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).then(function (r) {
+        exported.textContent = '日志已保存到';
+        exported.appendChild(copyRow(r.path));
+      }).catch(function (err) { toast('导出日志失败：' + err.message); })
+        .finally(function () { exportBtn.disabled = false; });
+    };
+    card.appendChild(exportBtn);
+    card.appendChild(exported);
     var logbox = el('div', 'tall'); logbox.id = 'logbox'; card.appendChild(logbox);
     card.appendChild(el('div', 'note', '当日文件日志 SSE 实时跟随；切到别的页不断连，回来把缓冲挂回。'));
     root.appendChild(card);

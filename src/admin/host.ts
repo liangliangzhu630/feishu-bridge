@@ -198,8 +198,8 @@ export async function doctorBackends(): Promise<BackendDoctorRow[]> {
         .doctor({ force: true })
         .catch(() => undefined);
       const ok = probe?.ok === true;
-      const installable = isInstallable(entry) && !ok;
       const depState = depStateFor(entry, ok);
+      const installable = isInstallable(entry) && depState === 'not-installed';
       return {
         id: entry.id,
         name: entry.displayName,

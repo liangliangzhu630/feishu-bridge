@@ -105,6 +105,15 @@
             </div>
             <p class="backend-card-desc">{{ be.blurb }}</p>
             <p v-if="be.hint" class="backend-card-hint">{{ be.hint }}</p>
+            <el-button
+              v-if="be.installable"
+              type="primary"
+              size="small"
+              class="mt-2"
+              :loading="installingBackend === be.id"
+              :disabled="!!installingBackend && installingBackend !== be.id"
+              @click.stop="downloadBackend(be)"
+            >{{ installingBackend === be.id ? '下载中' : be.access === 'sdk' ? '下载 SDK' : '下载' }}</el-button>
           </div>
         </div>
       </div>
@@ -210,6 +219,7 @@ import {
   setBotEnabled,
   deleteBot,
   listBackends,
+  installBackend,
   registerBotByQr,
 } from '@/api'
 import type { AdminBot, AdminSetupStatus, AdminBackendCatalogEntry } from '@/types'
@@ -220,6 +230,8 @@ import QrcodeVue from 'qrcode.vue'
 const bots = ref<AdminBot[]>([])
 const loading = ref(false)
 const backends = ref<AdminBackendCatalogEntry[]>([])
+const installingBackend = ref('')
+let installAbort: AbortController | undefined
 
 // 注册对话框
 const showRegisterDialog = ref(false)
@@ -282,8 +294,26 @@ async function loadBackends() {
     backends.value = [
       { id: 'codex-appserver', displayName: 'AI Server', blurb: '能力最全（goal/steer/compact/resume + 真沙箱只读档）', access: 'app-server', depKind: 'external-cli', depState: 'installed', installable: false, version: '1.0.0', installedVersion: null, canUninstall: false, isDefault: true } as AdminBackendCatalogEntry,
       { id: 'dsh-acp', displayName: 'DeepSeek Harness', blurb: '使用本地 Harness 默认模型，仅支持完全访问的可信项目', access: 'acp', depKind: 'external-cli', depState: 'external-missing', installable: false, version: null, installedVersion: null, canUninstall: false, isDefault: false } as AdminBackendCatalogEntry,
-      { id: 'claude-agent', displayName: 'Claude', blurb: 'Claude Code（SDK 内置，复用本机登录；qa/write 走 OS 沙箱）', access: 'sdk', depKind: 'npm-ondemand', depState: 'not-installed', installable: true, approxSizeMB: 265, version: null, installedVersion: null, canUninstall: false, isDefault: false } as AdminBackendCatalogEntry,
+      { id: 'claude-agent', displayName: 'Claude', blurb: 'Claude Code（复用本机登录和模型配置）', access: 'sdk', depKind: 'npm-ondemand', depState: 'not-installed', installable: true, approxSizeMB: 265, version: null, installedVersion: null, canUninstall: false, isDefault: false } as AdminBackendCatalogEntry,
+      { id: 'cursor-acp', displayName: 'Cursor CLI', blurb: '使用本机 Cursor CLI，支持完全访问档的文本任务', access: 'acp', depKind: 'external-cli', depState: 'external-missing', installable: false, version: null, installedVersion: null, canUninstall: false, isDefault: false },
     ]
+  }
+}
+
+async function downloadBackend(backend: AdminBackendCatalogEntry) {
+  if (installingBackend.value) return
+  const controller = new AbortController()
+  installAbort = controller
+  installingBackend.value = backend.id
+  try {
+    await installBackend(backend.id, controller.signal)
+    await loadBackends()
+    if (!controller.signal.aborted) ElMessage.success(`${backend.displayName} SDK 已安装`)
+  } catch (error) {
+    if (!controller.signal.aborted) ElMessage.error(error instanceof Error ? error.message : '下载失败')
+  } finally {
+    installAbort = undefined
+    installingBackend.value = ''
   }
 }
 
@@ -425,6 +455,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   registerAbort?.abort()
+  installAbort?.abort()
 })
 </script>
 

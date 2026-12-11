@@ -22,11 +22,16 @@
               <el-icon><Refresh /></el-icon>
               刷新
             </el-button>
-
+            <el-button @click="saveLogs" :loading="exporting">导出日志 TXT</el-button>
           </div>
         </div>
       </template>
 
+      <div v-if="exportPath" class="export-result" role="status">
+        <span>日志已保存到</span>
+        <code>{{ exportPath }}</code>
+        <el-button text type="primary" @click="copyExportPath">复制路径</el-button>
+      </div>
       <el-table :data="logs" v-loading="loading" stripe max-height="600">
         <el-table-column prop="timestamp" label="时间" width="180" />
         <el-table-column label="级别" width="90" align="center">
@@ -78,13 +83,16 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import type { LogEntry } from '@/types'
-import { getLogs } from '@/api'
+import { exportLogs, getLogs } from '@/api'
 
 type TagType = 'success' | 'warning' | 'info' | 'danger'
 
 const logs = ref<LogEntry[]>([])
 const loading = ref(false)
+const exporting = ref(false)
+const exportPath = ref('')
 const page = ref(1)
 const pageSize = ref(50)
 const total = ref(0)
@@ -131,6 +139,26 @@ function showDetail(row: LogEntry) {
   detailVisible.value = true
 }
 
+async function saveLogs() {
+  exporting.value = true
+  try {
+    exportPath.value = await exportLogs()
+  } catch {
+    // The request interceptor displays the export error.
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function copyExportPath() {
+  try {
+    await navigator.clipboard.writeText(exportPath.value)
+    ElMessage.success('路径已复制')
+  } catch {
+    ElMessage.info('请选择并复制页面上的日志路径')
+  }
+}
+
 onMounted(loadLogs)
 </script>
 
@@ -145,6 +173,19 @@ onMounted(loadLogs)
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.export-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.export-result code {
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .pagination-wrapper {

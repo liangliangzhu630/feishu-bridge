@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -7,8 +8,10 @@ import type {
   ModelInfo as ClaudeModelInfo,
   Query,
   SettingSource,
+  SpawnOptions as ClaudeSpawnOptions,
 } from '@anthropic-ai/claude-agent-sdk';
 import { log } from '../../core/logger';
+import { isWindowsShellShim, killProcessGroup, readCliOutput, spawnProcess } from '../../platform/spawn';
 import type {
   AgentBackend,
   AgentCapabilities,
@@ -26,6 +29,7 @@ import { BRIDGE_DEVELOPER_INSTRUCTIONS } from '../bridge-instructions';
 import { isBackendDepInstalled, installedBackendVersion, loadBackendDep } from '../backend-loader';
 import { assertClaudePlatformMode, claudeSupportedModes, permissionOptions } from './permission';
 import { foldSessionMessages, mapSessionSummary } from './history';
+import { locateClaudeCode } from './locate';
 import { ClaudeAgentThread } from './thread';
 
 /** The on-demand npm package backing this backend. */
@@ -111,16 +115,50 @@ export type ClaudeSdkFacade = Pick<
 
 let sdkPromise: Promise<ClaudeSdkFacade> | undefined;
 /**
- * Lazy-load the SDK via the on-demand loader (bridge/global node_modules → user
- * private install dir). Cached after first success. Throws BackendNotInstalledError
- * when absent — so a fresh install that hasn't downloaded Claude yet fails with a
- * clear "未安装" instead of crashing at module import. If the user already has the
- * package anywhere on the resolve path (e.g. a global `npm i -g`), this finds it
- * and never re-downloads.
+ * Cache successful SDK loads. A missing SDK can be installed while the Bridge
+ * is running, including after the first attempt to call Claude.
  */
 function loadSdk(): Promise<ClaudeSdkFacade> {
-  sdkPromise ??= loadBackendDep<ClaudeSdkFacade>(SDK_PKG);
+  sdkPromise ??= loadBackendDep<ClaudeSdkFacade>(SDK_PKG).catch((error: unknown) => {
+    sdkPromise = undefined;
+    throw error;
+  });
   return sdkPromise;
+}
+
+function claudeQuery(sdk: ClaudeSdkFacade): ClaudeSdkFacade['query'] {
+  const { executable } = locateClaudeCode();
+  if (!executable) return sdk.query;
+  return ({ prompt, options }) => sdk.query({
+    prompt,
+    options: {
+      ...options,
+      pathToClaudeCodeExecutable: executable,
+      ...(isWindowsShellShim(executable) ? {
+        spawnClaudeCodeProcess: (launch: ClaudeSpawnOptions) => spawnClaudeShim(launch, options?.stderr),
+      } : {}),
+    },
+  });
+}
+
+function spawnClaudeShim({ command, args, cwd, env, signal }: ClaudeSpawnOptions, stderr?: (text: string) => void) {
+  const child = spawnProcess(command, args, { cwd, env, stdio: 'pipe' }) as ChildProcessWithoutNullStreams;
+  child.stderr.setEncoding('utf8').on('data', (text: string) => stderr?.(text));
+
+  // Give the SDK its normal stdin-EOF grace period, then terminate any wrapper
+  // and its descendants together if the CLI has not exited.
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    if (!child.pid || exited()) return false;
+    stopping ??= killProcessGroup(child.pid, exited);
+    return true;
+  };
+  child.kill = stop;
+  signal.addEventListener('abort', stop, { once: true });
+  child.once('close', () => signal.removeEventListener('abort', stop));
+  if (signal.aborted) stop();
+  return child;
 }
 
 const TITLE_GENERATION_TIMEOUT_MS = 30_000;
@@ -208,9 +246,8 @@ async function* idleClaudeInput(signal: AbortSignal): AsyncGenerator<never, void
  * button (catalog marks it npm-ondemand); an already-installed copy (bridge /
  * global / user dir) is detected and reused, never re-downloaded.
  *
- * Auth: the SDK's bundled CLI reuses the host's Claude login (verified: a query
- * runs with apiKeySource=none when the machine is logged in), else
- * ANTHROPIC_API_KEY. No separate login step in the bridge.
+ * The SDK can use a native local CLI or its bundled CLI. Both inherit the
+ * host's model environment and can reuse the user's existing Claude login.
  */
 export class ClaudeAgentBackend implements AgentBackend {
   readonly id = 'claude-agent';
@@ -246,24 +283,33 @@ export class ClaudeAgentBackend implements AgentBackend {
   }
 
   async doctor(): Promise<BackendProbe> {
-    // "available" = the on-demand SDK is installed (bridge/global/user dir). When
-    // not, report installable so the Web shows a「下载」button. Auth is verified
-    // lazily at first turn (a missing login surfaces as a friendly run error).
+    const { executable, invalidOverride } = locateClaudeCode();
+    const overrideHint = invalidOverride ? 'CLAUDE_BIN 路径无效。' : '';
     if (!isBackendDepInstalled(SDK_PKG)) {
       return {
         ok: false,
         version: null,
+        location: executable,
         installable: true,
         depState: 'not-installed',
-        hint: '点「下载」安装 Claude Agent SDK（零 sudo，装到用户目录）',
+        hint: overrideHint + (executable
+          ? '已检测到本机 Claude Code。Bridge 还需安装 Claude Agent SDK。'
+          : 'Bridge 尚未安装 Claude Agent SDK。'),
+      };
+    }
+    if (executable && !await readCliOutput(executable, ['--version'], 5000)) {
+      return {
+        ok: false, version: null, location: executable, depState: 'installed', installable: false,
+        hint: '已找到本机 Claude Code，但无法启动。请检查该程序或通过 CLAUDE_BIN 指定可用入口。',
       };
     }
     return {
       ok: true,
       version: installedBackendVersion(SDK_PKG),
-      location: SDK_PKG,
+      location: executable ?? SDK_PKG,
       depState: 'installed',
-      hint: '复用本机 Claude 登录态（未登录请先 `claude` 登录，或设置 ANTHROPIC_API_KEY）',
+      hint: overrideHint + (executable ? '使用本机 Claude Code。' : '使用 SDK 自带的 Claude Code。')
+        + '沿用本机登录和模型配置。',
     };
   }
 
@@ -276,7 +322,7 @@ export class ClaudeAgentBackend implements AgentBackend {
       // supportedModels() is exposed on an initialized SDK Query rather than as
       // a package-level function. An idle streaming input lets the CLI initialize
       // without submitting a user turn or spending model tokens.
-      query = sdk.query({
+      query = claudeQuery(sdk)({
         prompt: idleClaudeInput(abortController.signal),
         options: {
           abortController,
@@ -368,7 +414,7 @@ export class ClaudeAgentBackend implements AgentBackend {
   async generateSessionTitle(opts: GenerateSessionTitleOptions): Promise<string | undefined> {
     const sdk = await this.sdkLoader();
     const abortController = new AbortController();
-    const query = sdk.query({
+    const query = claudeQuery(sdk)({
       prompt: opts.prompt,
       options: {
         cwd: opts.cwd,
@@ -410,7 +456,7 @@ export class ClaudeAgentBackend implements AgentBackend {
       systemPromptAppend: BRIDGE_DEVELOPER_INSTRUCTIONS,
       settingSources: BRIDGE_SETTING_SOURCES,
       env: bridgeClaudeEnv(),
-      query: sdk.query,
+      query: claudeQuery(sdk),
     });
   }
 
@@ -431,7 +477,7 @@ export class ClaudeAgentBackend implements AgentBackend {
       systemPromptAppend: BRIDGE_DEVELOPER_INSTRUCTIONS,
       settingSources: BRIDGE_SETTING_SOURCES,
       env: bridgeClaudeEnv(),
-      query: sdk.query,
+      query: claudeQuery(sdk),
     });
   }
 }

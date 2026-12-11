@@ -15,6 +15,7 @@ export interface Target {
   backend: string;
 }
 export type Status = 'queued' | 'running' | 'done' | 'failed' | 'aborted' | 'cancelled';
+export type TaskSource = 'group' | 'p2p';
 export interface MentionRecord {
   id: string;
   account: string;
@@ -24,6 +25,8 @@ export interface MentionRecord {
   created: number;
 }
 export interface Task extends Fields, MentionRecord {
+  /** Older tasks have no source field and originated in a group. */
+  source?: TaskSource;
   status: Status;
   backend?: string;
   result?: string;
@@ -40,6 +43,7 @@ export interface State {
   cursor?: number;
   lastScan?: number;
   diagnostic?: string;
+  directScan?: { since: number; cursor: number; lastScan?: number; diagnostic?: string };
   deliveryError?: string;
 }
 export type Action =
@@ -60,11 +64,12 @@ export interface PersonalView {
   cursor?: number;
   lastScan?: number;
   diagnostic?: string;
+  directScan?: Pick<NonNullable<State['directScan']>, 'lastScan' | 'diagnostic'>;
   deliveryError?: string;
   defaultAgentName?: string;
   backendOrder: typeof PERSONAL_TASK_BACKENDS;
   templates: string[];
-  tasks: Omit<Task, 'account' | 'owner' | 'reports'>[];
+  tasks: (Omit<Task, 'account' | 'owner' | 'reports'> & { backendName?: string })[];
   ignored: Omit<MentionRecord, 'account' | 'owner'>[];
   scopes: string[]; permissionsUrl: string;
 }
@@ -74,6 +79,6 @@ export interface Source {
   exchange(code: string, signal?: AbortSignal): Promise<Token | 'pending' | 'slow_down'>;
   refresh(token: Token, signal?: AbortSignal): Promise<Token>;
   identity(token: string, signal?: AbortSignal): Promise<Identity>;
-  search(token: string, start: number, end: number, page?: string, signal?: AbortSignal): Promise<{ ids: string[]; next?: string }>;
+  search(token: string, start: number, end: number, page?: string, signal?: AbortSignal, source?: TaskSource): Promise<{ ids: string[]; next?: string }>;
   read(token: string, ids: string[], signal?: AbortSignal): Promise<Message[]>;
 }

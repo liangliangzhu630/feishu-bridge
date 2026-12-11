@@ -23,6 +23,7 @@ afterEach(() => {
 });
 
 interface RegisterAppOpts {
+  appPreset?: { name: string };
   signal?: AbortSignal;
   onQRCodeReady: (info: { url: string; expireIn: number }) => void;
   onStatusChange?: (info: { status: string; interval?: number }) => void;
@@ -31,6 +32,7 @@ interface RegisterAppOpts {
 describe('registerBotByQr · 扫码编排', () => {
   it('成功：透传 onQr/onStatus，拿明文密钥后委托 registerBotFromCredentials（含 ownerOpenId），done 不含 secret', async () => {
     registerAppMock.mockImplementation((opts: RegisterAppOpts) => {
+      expect(opts.appPreset?.name).toBe('AgentBuddy');
       opts.onQRCodeReady({ url: 'https://accounts.feishu.cn/scan?c=1', expireIn: 600 });
       opts.onStatusChange?.({ status: 'polling' });
       return Promise.resolve({

@@ -1,15 +1,41 @@
-import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { cliPath, cliSearchDirectories, findCli, isCliExecutable, resolveCliOverride } from '../platform/cli-locate';
+import { spawnProcessSync, windowsPowerShell } from '../platform/spawn';
 
-let cached: {exe:string; expires:number} | undefined;
+let cachedDesktop: { executable?: string; expires: number } | undefined;
 
-export function harnessBinary(): string {
-  if (process.env.DSH_BIN) return process.env.DSH_BIN;
-  if (process.platform !== 'win32') return 'dsh';
-  if (cached && cached.expires > Date.now() && existsSync(cached.exe)) return cached.exe;
+export function harnessBinary(): string | undefined {
+  const directories = cliSearchDirectories();
+  const configured = process.env.DSH_BIN?.trim();
+  if (configured) return resolveCliOverride(configured, directories);
+  const command = findCli('dsh', directories);
+  if (command) return command;
 
-  // Desktop bundles a CLI shim even when the user has never added it to PATH.
+  if (process.platform === 'darwin') {
+    const app = 'DeepSeek Harness.app/Contents/Resources/runtime/cli/bin';
+    return findCli('dsh', [join('/Applications', app), join(homedir(), 'Applications', app)]);
+  }
+  if (process.platform !== 'win32') return undefined;
+
+  const env = process.env;
+  return bundledWindowsCli([
+    cliPath(env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness'),
+    cliPath(env.ProgramFiles, 'DeepSeek Harness'),
+    cliPath(env['ProgramFiles(x86)'], 'DeepSeek Harness'),
+  ]) ?? registeredWindowsCli();
+}
+
+function bundledWindowsCli(installDirs: readonly (string | undefined)[]): string | undefined {
+  return findCli('dsh', installDirs.map(dir => cliPath(dir, 'resources', 'runtime', 'cli', 'bin')));
+}
+
+function registeredWindowsCli(): string | undefined {
+  if (cachedDesktop && cachedDesktop.expires > Date.now()) {
+    const { executable } = cachedDesktop;
+    if (!executable || isCliExecutable(executable)) return executable;
+  }
+  // Custom-directory installers publish InstallLocation even when PATH integration is off.
   const script = String.raw`
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue |
@@ -20,14 +46,10 @@ export function harnessBinary(): string {
         ForEach-Object { $_.InstallLocation }
     }
   `;
-  const result = spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],
-    {encoding:'utf8',windowsHide:true,timeout:6000});
-  for (const dir of (result.stdout || '').split(/\r?\n/).filter(Boolean)) {
-    const exe = join(dir,'resources','runtime','cli','bin','dsh.cmd');
-    if (existsSync(exe)) {
-      cached = {exe,expires:Date.now()+60000};
-      return exe;
-    }
-  }
-  return 'dsh';
+  const result = spawnProcessSync(windowsPowerShell(), [
+    '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
+  ], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const executable = bundledWindowsCli(String(result.stdout ?? '').split(/\r?\n/));
+  cachedDesktop = { executable, expires: Date.now() + 30_000 };
+  return executable;
 }

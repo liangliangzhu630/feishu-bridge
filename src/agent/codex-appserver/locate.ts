@@ -1,88 +1,71 @@
-import { existsSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { paths } from '../../config/paths';
-import { spawnProcess, spawnProcessSync } from '../../platform/spawn';
+import { cliPath, cliSearchDirectories, findCli, isCliExecutable, resolveCliOverride } from '../../platform/cli-locate';
+import { readCliOutput, spawnProcessSync } from '../../platform/spawn';
 
-const IS_WIN = process.platform === 'win32';
-
-// 模块级缓存：bin 路径与版本号在 daemon 生命周期内几乎不变，而每次探测都是
-// 一个 spawn（which ~5ms、codex --version ~320ms），startThread/listThreads/
-// readHistory 每次都付。只缓存**成功**结果——未找到/失败不缓存（用户随后装好
-// codex 要立刻可见）；DM 体检传 force 强制重探（路径/版本可能刚变过）。
+// 只缓存成功结果。体检可用 force 刷新，卸载后路径失效也会重新探测。
 let binCache: string | null = null;
 const versionCache = new Map<string, string>();
 
-/**
- * Resolve the codex CLI binary, in priority order:
- *   1. $CODEX_BIN (explicit override)
- *   2. PATH (`codex`, via `where`/`which`)
- *   3. bridge private install (~/.feishu-codex-bridge/codex-cli/node_modules/.bin/codex)
- *   4. macOS Codex.app bundled binary
- * Returns null if none found.
- *
- * On Windows an npm-installed bin is a `codex.cmd`/`codex.exe` shim, never a
- * bare `codex`, so the private-install probe enumerates PATHEXT variants.
- */
 export function resolveCodexBin(opts?: { force?: boolean }): string | null {
-  // 命中后仍 existsSync 复验（零 spawn）：codex 被卸载/移动时自动失效重探。
-  if (!opts?.force && binCache && existsSync(binCache)) return binCache;
-  binCache = locateBin();
+  if (!opts?.force && binCache && isCliExecutable(binCache)) return binCache;
+  binCache = locateBin() ?? null;
   return binCache;
 }
 
-function locateBin(): string | null {
-  const env = process.env.CODEX_BIN;
-  if (env && existsSync(env)) return env;
+function locateBin(): string | undefined {
+  const env = process.env;
+  const directories = cliSearchDirectories();
+  const current = cliPath(env.CODEX_HOME || join(homedir(), '.codex'), 'packages', 'standalone', 'current');
+  const command = resolveCliOverride(env.CODEX_BIN, directories)
+    ?? findCli('codex', directories)
+    ?? findCli('codex', [
+      cliPath(env.CODEX_INSTALL_DIR),
+      paths.codexCliBinDir,
+      cliPath(env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
+      cliPath(current, 'bin'), current,
+    ])
+    ?? resolveCliOverride(env.CODEX_CLI_PATH, directories);
+  if (command) return command;
 
-  const onPath = which('codex');
-  if (onPath) return onPath;
-
-  for (const cand of execCandidates(paths.codexCliBinDir, 'codex')) {
-    if (existsSync(cand)) return cand;
+  if (process.platform === 'win32') return windowsDesktopBin();
+  if (process.platform === 'darwin') {
+    const app = 'Codex.app/Contents/Resources';
+    return findCli('codex', [
+      join('/Applications', app), join('/Applications', app, 'bin'),
+      join(homedir(), 'Applications', app), join(homedir(), 'Applications', app, 'bin'),
+    ]);
   }
-
-  const appBundle = '/Applications/Codex.app/Contents/Resources/codex';
-  if (process.platform === 'darwin' && existsSync(appBundle)) return appBundle;
-
-  return null;
+  return undefined;
 }
 
-/**
- * Candidate file paths for a bare command in `dir`. On Windows a shim carries a
- * PATHEXT extension (`.cmd`/`.exe`/`.bat`), so probe `codex`, `codex.cmd`,
- * `codex.exe`, … On POSIX the bare name is the only candidate.
- */
-function execCandidates(dir: string, base: string): string[] {
-  const exact = join(dir, base);
-  if (!IS_WIN || extname(base)) return [exact];
-  const exts = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
-    .split(';')
-    .map((e) => e.trim())
-    .filter(Boolean);
-  return [exact, ...exts.map((e) => join(dir, base + e.toLowerCase()))];
-}
-
-function which(cmd: string): string | null {
+/** Windows Codex desktop exports its CLI to a per-user cache. Upgrades can leave older copies. */
+function windowsDesktopBin(): string | undefined {
+  const root = cliPath(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+  if (!root) return undefined;
+  const flat = findCli('codex.exe', [root]);
+  if (flat) return flat;
+  let entries;
   try {
-    // `where` (win) / `which` (posix) are real executables; cross-spawn runs
-    // them uniformly. `where` may return multiple lines — take the first.
-    const res = spawnProcessSync(IS_WIN ? 'where' : 'which', [cmd], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    if (res.status !== 0 || typeof res.stdout !== 'string') return null;
-    const first = res.stdout
-      .split('\n')
-      .map((l) => l.trim())
-      .find(Boolean);
-    return first && existsSync(first) ? first : null;
+    entries = readdirSync(root, { withFileTypes: true });
   } catch {
-    return null;
+    return undefined;
   }
+  const candidates = entries.filter(entry => entry.isDirectory()).flatMap(entry => {
+    const path = join(root, entry.name, 'codex.exe');
+    try {
+      const file = statSync(path, { throwIfNoEntry: false });
+      return file?.isFile() ? [{ path, created: file.birthtimeMs }] : [];
+    } catch {
+      return [];
+    }
+  });
+  return candidates.sort((a, b) => b.created - a.created || a.path.localeCompare(b.path))[0]?.path;
 }
 
-/** Best-effort version string of the resolved codex binary（同步，CLI 场景用；
- * 卡片回调等事件循环上下文请用 {@link codexVersionAsync}）。 */
+/** Synchronous version lookup for service and command-line tooling. */
 export function codexVersion(bin: string, opts?: { force?: boolean }): string | null {
   if (!opts?.force) {
     const hit = versionCache.get(bin);
@@ -90,9 +73,8 @@ export function codexVersion(bin: string, opts?: { force?: boolean }): string | 
   }
   let out: string | null;
   try {
-    // cross-spawn so a Windows `.cmd` shim runs (avoids execFile EINVAL).
-    const res = spawnProcessSync(bin, ['--version'], { encoding: 'utf8' });
-    out = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() : null;
+    const res = spawnProcessSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 });
+    out = res.status === 0 && typeof res.stdout === 'string' ? res.stdout.trim() || null : null;
   } catch {
     out = null;
   }
@@ -100,47 +82,12 @@ export function codexVersion(bin: string, opts?: { force?: boolean }): string | 
   return out;
 }
 
-/** Async counterpart of {@link codexVersion}（共享同一缓存）。卡片回调里
- * **绝不能** spawnSync——同步 `codex --version`（~320ms）会冻结整条 event
- * loop，所有话题的流式 pump、WS 心跳、⏹ 回调一起停摆。 */
 export async function codexVersionAsync(bin: string, opts?: { force?: boolean }): Promise<string | null> {
   if (!opts?.force) {
     const hit = versionCache.get(bin);
     if (hit !== undefined) return hit;
   }
-  const out = await new Promise<string | null>((resolve) => {
-    let child;
-    try {
-      // 同 codexVersion：cross-spawn 跑 Windows `.cmd` shim（裸 execFile 会 EINVAL）。
-      child = spawnProcess(bin, ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch {
-      resolve(null);
-      return;
-    }
-    let settled = false;
-    const finish = (value: string | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      resolve(value);
-    };
-    // A broken wrapper or network-backed shim must not hold startup preflight forever.
-    const timeout = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        /* process may have exited between the timer and kill */
-      }
-      finish(null);
-    }, 5000);
-    let stdout = '';
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (d: string) => {
-      stdout += d;
-    });
-    child.on('error', () => finish(null));
-    child.on('close', (code) => finish(code === 0 ? stdout.trim() : null));
-  });
+  const out = await readCliOutput(bin, ['--version'], 5000);
   if (out !== null) versionCache.set(bin, out);
   return out;
 }

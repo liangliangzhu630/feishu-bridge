@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { bridgeVersion } from '../core/version';
+import { exportLogs } from '../core/log-export';
 import { runDoctor } from './commands/doctor';
 import { runRun } from './commands/run';
 import { runStart, runStop, runRestart, runStatus, runLogs } from './commands/daemon';
@@ -58,7 +59,12 @@ program
   .command('logs')
   .description('查看后台 daemon 日志')
   .option('-f, --follow', '持续跟随日志')
-  .action(async (options: { follow?: boolean }) => {
+  .option('--export', '合并已有运行日志并保存为 TXT')
+  .action(async (options: { follow?: boolean; export?: boolean }) => {
+    if (options.export) {
+      console.log(`日志已保存到 ${await exportLogs()}`);
+      return;
+    }
     await runLogs(Boolean(options.follow));
   });
 

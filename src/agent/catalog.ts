@@ -93,8 +93,8 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     dep: {
       kind: 'external-cli',
       pkg: 'codex',
-      detectHint: '未找到 codex CLI（设 CODEX_BIN、装 Codex.app，或 npm i -g @openai/codex）',
-      installCmd: 'npm i -g @openai/codex（或装 Codex.app / 设 CODEX_BIN），然后 codex login',
+      detectHint: '安装 Codex CLI 或设置 CODEX_BIN',
+      installCmd: '安装 Codex 独立 CLI 或 npm i -g @openai/codex，然后 codex login',
     },
     // supportedModes undefined ⇒ 全档（qa/write/full）。
     blurb: '能力最全（goal/steer/compact/resume + 真沙箱只读档）',
@@ -121,20 +121,32 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     access: 'sdk',
     autoSelectPriority: 80,
     dep: {
-      // SDK 是桥的硬依赖（随桥内置），isBackendDepInstalled 路径①经 bridge 自身
-      // node_modules 的 require.resolve 恒命中 → 在 picker 里始终判为「已装」可选。
       kind: 'npm-ondemand',
       pkg: '@anthropic-ai/claude-agent-sdk',
       // 实测 SDK + 依赖装到用户目录约 265MB（含自带 Claude Code 运行时）；首次下载较久。
       approxSizeMB: 265,
-      detectHint: '按需下载 @anthropic-ai/claude-agent-sdk（约 265MB，复用本机 Claude 登录态）',
-      installCmd: '随桥已内置（如缺失：npm i @anthropic-ai/claude-agent-sdk）',
+      detectHint: '检测 Claude Agent SDK 和本机 Claude Code',
+      installCmd: '在控制台下载 Claude Agent SDK，安装到当前用户目录',
     },
     // 必须与 ClaudeAgentBackend.supportedModes 完全一致（单测强制）。
     supportedModes: claudeSupportedModes,
     blurb: process.platform === 'win32'
       ? 'Claude Code（原生 Windows 仅支持完全访问，复用本机登录）'
       : 'Claude Code（复用本机登录，只读和项目内读写使用 OS 沙箱）',
+  },
+  {
+    id: 'cursor-acp',
+    agentFamily: 'cursor',
+    displayName: 'Cursor CLI',
+    access: 'acp',
+    dep: {
+      kind: 'external-cli',
+      pkg: 'cursor-agent',
+      detectHint: '安装 Cursor CLI 或 Grok Build，也可设置 CURSOR_AGENT_BIN',
+      installCmd: '安装 Cursor CLI 或 Grok Build，并在本机终端登录',
+    },
+    supportedModes: ['full'],
+    blurb: '使用本机 Cursor CLI 的登录和模型配置，支持完全访问档的文本任务',
   },
 ];
 

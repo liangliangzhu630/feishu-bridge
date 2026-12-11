@@ -22,6 +22,7 @@ export interface BackendAvailability {
   hint?: string;
   version: string | null;
   location?: string;
+  depState?: BackendProbe['depState'];
   supportedModes?: readonly PermissionMode[];
   installable: boolean;
   installCmd?: string;
@@ -57,8 +58,9 @@ async function probeBackend(entry: BackendCatalogEntry): Promise<BackendAvailabi
     hint: probe?.hint,
     version: probe?.version ?? null,
     location: probe?.location,
+    depState: probe?.depState,
     supportedModes: entry.supportedModes,
-    installable: !available && isInstallable(entry),
+    installable: !available && (probe?.installable ?? isInstallable(entry)),
     installCmd: entry.dep.installCmd,
   };
 }
@@ -143,6 +145,6 @@ export function availabilityToProbe(backend: BackendAvailability): BackendProbe 
     location: backend.location,
     hint: backend.available ? backend.hint : backend.reason,
     installable: backend.installable || undefined,
-    depState: backend.available ? 'installed' : backend.installable ? 'not-installed' : 'external-missing',
+    depState: backend.depState ?? (backend.available ? 'installed' : backend.installable ? 'not-installed' : 'external-missing'),
   };
 }

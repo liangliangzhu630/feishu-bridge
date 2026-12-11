@@ -46,6 +46,7 @@ src/web/ui.generated.ts
 
 # Local build leftovers and test scratch directories
 /frontend/vite.config.js
+/artifacts/
 /fcb-hooks-*/
 /codex-usage-test-*/
 /update-lock-test-*/

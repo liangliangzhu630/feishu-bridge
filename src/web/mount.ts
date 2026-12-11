@@ -43,7 +43,11 @@ async function listenCanonical(
 }
 
 export async function mountWebConsole(service: AdminService): Promise<MountedWebConsole | undefined> {
-  const web = createWebServer({ service, token: stableWebConsoleToken() });
+  const web = createWebServer({
+    service,
+    token: stableWebConsoleToken(),
+    vueDir: process.env.FEISHU_BRIDGE_WEB_DIR,
+  });
   let port: number;
   let url: string;
   try {

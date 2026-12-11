@@ -14,11 +14,13 @@ import {
   type CompletionReminderMode,
 } from '../config/schema';
 import { bridgeVersion } from '../core/version';
+import { exportLogs } from '../core/log-export';
 import { NotWiredYetError, type AdminService } from '../admin/service';
 import { AdminWriteError } from '../admin/ops';
 import { UI_HTML } from './ui';
 import { GSAP_MIN_JS_BASE64 } from './vendor-gsap';
 import { LOGO_PNG_BASE64 } from './vendor-logo';
+import { createVueConsole } from './vue-console';
 
 /** vendored GSAP 解码一次（模块级，不每请求解码）；/vendor/gsap.min.js 路由直接吐这个 Buffer。 */
 const GSAP_MIN_JS = Buffer.from(GSAP_MIN_JS_BASE64, 'base64');
@@ -69,6 +71,8 @@ export interface WebServerOptions {
   token?: string;
   /** 测试注入：页面 HTML（默认内嵌 UI）。 */
   html?: string;
+  /** Production Vue build, supplied by the portable distribution. */
+  vueDir?: string;
 }
 
 export interface WebServer {
@@ -87,6 +91,7 @@ const COMPLETION_REMINDER_MODES: readonly CompletionReminderMode[] = ['manual', 
 export function createWebServer(opts: WebServerOptions): WebServer {
   const token = opts.token ?? randomUUID();
   const html = opts.html ?? UI_HTML;
+  const serveVue = opts.vueDir ? createVueConsole(opts.vueDir) : undefined;
   const logDir = opts.logDir ?? join(paths.appDir, 'logs');
   const sseCleanups = new Set<() => void>();
   /** 一条挂在某安装 job 上的 SSE 连接（发数据 + 收尾本连接）。 */
@@ -164,6 +169,8 @@ export function createWebServer(opts: WebServerOptions): WebServer {
     if (setCookie) res.setHeader('Set-Cookie', setCookie);
 
     // ── 路由 ──────────────────────────────────────────────────────────────
+    if (serveVue && await serveVue(pathName, req.method, res)) return;
+
     if (req.method === 'GET' && pathName === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(html);
@@ -478,6 +485,13 @@ export function createWebServer(opts: WebServerOptions): WebServer {
 
     if (req.method === 'GET' && pathName === '/api/logs/stream') {
       handleLogStream(req, res);
+      return;
+    }
+
+    if (req.method === 'POST' && pathName === '/api/logs/export') {
+      const path = await exportLogs(opts.logDir);
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, { path });
       return;
     }
 

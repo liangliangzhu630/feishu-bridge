@@ -27,6 +27,12 @@ describe('智能默认 effectiveDefaultBackend（detect 推导）', () => {
   it('都无 → 回退 codex-appserver 占位（doctor 会报需安装）', async () => {
     expect(await effectiveDefaultBackend({ force: true })).toBe('codex-appserver');
   });
+
+  it('Cursor 由机器人或项目显式选择', async () => {
+    available.add('cursor-acp');
+    expect(await backendForProject({ backend: 'cursor-acp' })).toBe('cursor-acp');
+    expect(await effectiveDefaultBackend({ force: true })).toBe('codex-appserver');
+  });
 });
 
 describe('backendForProject：显式优先（须为已注册后端），否则有效默认', () => {
@@ -47,12 +53,12 @@ describe('backendForProject：显式优先（须为已注册后端），否则�
 });
 
 describe('detectAgents：按 agent 维度分组', () => {
-  it('分别报告 Codex、Claude 和 Harness 的可用状态', async () => {
+  it('分别报告各 Agent 的可用状态', async () => {
     available.add('codex-appserver');
     available.add('dsh-acp');
     const agents = await detectAgents();
     expect(agents.map((agent) => [agent.id, agent.installed])).toEqual([
-      ['codex', true], ['deepseek', true], ['claude', false],
+      ['codex', true], ['deepseek', true], ['claude', false], ['cursor', false],
     ]);
     const codex = agents.find((a) => a.id === 'codex')!;
     expect(codex.installed).toBe(true);

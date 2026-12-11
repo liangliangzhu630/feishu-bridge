@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-const appDir = join(homedir(), '.feishu-codex-bridge');
+const dataDir = process.env.FEISHU_BRIDGE_DATA_DIR?.trim();
+const appDir = dataDir ? resolve(dataDir) : join(homedir(), '.feishu-codex-bridge');
 const larkCliDir = join(appDir, 'lark-cli');
 const codexCliDir = join(appDir, 'codex-cli');
 

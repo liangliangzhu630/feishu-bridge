@@ -1,4 +1,4 @@
-import type { Action, Fields, Message } from './types';
+import type { Action, Fields, Message, TaskSource } from './types';
 
 function object(x: unknown): Record<string, unknown> {
   return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {};
@@ -52,8 +52,17 @@ export function ownerMentions(m: Message, owner: string): NonNullable<Message['m
   return m.mentions.filter(v => typeof v?.id === 'string' ? v.id === owner && (!v.id_type || v.id_type === 'open_id') : v?.id?.open_id === owner);
 }
 
-export function parseMessage(m: Message, owner: string, templates: readonly string[]): Fields | undefined {
-  if (!ownerMentions(m, owner).length) return;
+export function matchesTaskSource(m: Message, owner: string, source: TaskSource): boolean {
+  if (source === 'group') return ownerMentions(m, owner).length > 0;
+  // Only callers that obtained this message ID through the owner's P2P search
+  // or the persisted record of that search may use this branch. mget can omit
+  // chat_type; an explicit conflicting type always invalidates the message.
+  return !m.deleted && (m.chat_type === undefined || m.chat_type === 'p2p') && !!m.chat_id &&
+    m.sender?.sender_type === 'user' && m.sender.id_type === 'open_id' && !!m.sender.id && m.sender.id !== owner;
+}
+
+export function parseMessage(m: Message, owner: string, templates: readonly string[], source: TaskSource = 'group'): Fields | undefined {
+  if (!matchesTaskSource(m, owner, source)) return;
   try {
     if (!m.body?.content || m.body.content.length > 100000) return;
     const body = object(JSON.parse(m.body.content));

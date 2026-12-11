@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Message, Source, Token } from './types';
 
-export const USER_SCOPES = 'search:message im:message:readonly im:message.group_msg:get_as_user offline_access';
+export const USER_SCOPES = 'search:message im:message:readonly im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user offline_access';
 type Json = Record<string, unknown>;
 function json(value: unknown): Json {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -98,13 +98,18 @@ export function feishuSource(app: string, secret: string, tenant: string, http =
       return { owner: required(j.open_id),
         account: createHash('sha256').update([domain, required(j.tenant_key), required(j.union_id)].join('/')).digest('hex') };
     },
-    async search(access, start, end, page, signal) {
+    async search(access, start, end, page, signal, source = 'group') {
       const q = new URLSearchParams({ page_size: '50' });
       if (page) q.set('page_token', page);
-      const j = await api('im/v1/messages/search?' + q, access, signal, { query: '', filter: {
-        is_at_me: true, chat_type: 'group', from_types: ['user'],
-        time_range: { start_time: searchTimestamp(start), end_time: searchTimestamp(end) },
-      } });
+      const j = await api('im/v1/messages/search?' + q, access, signal, {
+        query: source === 'p2p' ? '任务单' : '',
+        filter: {
+          ...(source === 'group' && { is_at_me: true }),
+          chat_type: source,
+          from_types: ['user'],
+          time_range: { start_time: searchTimestamp(start), end_time: searchTimestamp(end) },
+        },
+      });
       const items = j.items ?? [];
       if (!Array.isArray(items) || typeof j.has_more !== 'boolean') throw new Error('飞书搜索分页数据不完整');
       return {

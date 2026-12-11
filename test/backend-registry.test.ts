@@ -38,7 +38,7 @@ describe('agent backend registry', () => {
     expect(caps).toMatchObject({ goal: true, steer: false, compact: true, resume: true });
   });
 
-  it('backendIds lists every registered backend（codex + claude-agent）', () => {
-    expect(backendIds()).toEqual(['codex-appserver', 'dsh-acp', 'claude-agent']);
+  it('backendIds lists every registered backend', () => {
+    expect(backendIds()).toEqual(['codex-appserver', 'dsh-acp', 'claude-agent', 'cursor-acp']);
   });
 });

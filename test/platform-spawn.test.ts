@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeProcessEnv } from '../src/platform/spawn';
+import { killProcessGroup, mergeProcessEnv } from '../src/platform/spawn';
 
 describe('mergeProcessEnv', () => {
   it('overrides an existing key by value', () => {
@@ -25,4 +25,17 @@ describe('mergeProcessEnv', () => {
     const base = { FOO: 'a', BAR: 'b' };
     expect(mergeProcessEnv(base)).toEqual(base);
   });
+});
+
+it('waits for the Windows tree-kill command to finish', async () => {
+  let finished = false;
+  await killProcessGroup(1234, () => false, {
+    isWindows: true,
+    taskkill: async pid => {
+      expect(pid).toBe(1234);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      finished = true;
+    },
+  });
+  expect(finished).toBe(true);
 });

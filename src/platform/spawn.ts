@@ -1,16 +1,37 @@
 import type { ChildProcess, SpawnOptions, SpawnSyncOptions } from 'node:child_process';
+import { extname, isAbsolute, join } from 'node:path';
 import crossSpawn from 'cross-spawn';
+import { cliPath, cliSearchDirectories, findCli } from './cli-locate';
+
+export function windowsPowerShell(): string {
+  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  return join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+export function isWindowsShellShim(path: string): boolean {
+  return process.platform === 'win32' && ['.cmd', '.bat', '.ps1'].includes(extname(path).toLowerCase());
+}
+
+function spawnArgs(command: string, args: readonly string[]): [string, string[]] {
+  if (process.platform === 'win32' && isAbsolute(command) && extname(command).toLowerCase() === '.ps1') {
+    const host = findCli('pwsh.exe', [...cliSearchDirectories(), cliPath(process.env.ProgramFiles, 'PowerShell', '7')])
+      ?? windowsPowerShell();
+    return [host, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', command, ...args]];
+  }
+  return [command, [...args]];
+}
 
 /**
  * Cross-platform process spawn. **Use this instead of `node:child_process`
  * spawn/execFile for launching CLI binaries** (codex, lark-cli, …).
  *
- * On Windows an npm-installed bin is a `.cmd`/`.ps1` shim, and modern Node
+ * On Windows an npm-installed bin is usually a `.cmd` shim, and modern Node
  * (≥18.20 / 20.12) refuses to `spawn()` a `.cmd` directly — it throws `EINVAL`
  * (CVE-2024-27980 mitigation). `cross-spawn` transparently rewrites the call so
  * the shim runs, **without** `shell: true` (which would drag in cmd.exe quoting
  * and injection hazards). On macOS/Linux it's a near-transparent pass-through,
- * so existing POSIX behavior is unchanged.
+ * so existing POSIX behavior is unchanged. An explicit PowerShell script
+ * runs with the machine's execution policy and receives separate arguments.
  */
 export function spawnProcess(
   command: string,
@@ -21,7 +42,7 @@ export function spawnProcess(
   // lark-cli). When the bridge itself runs with no console (the hidden Windows
   // background service), spawning a `.cmd`/console child would otherwise pop a
   // visible cmd.exe window — and closing it kills the whole codex tree. Hide it.
-  return crossSpawn(command, [...args], { windowsHide: true, ...options });
+  return crossSpawn(...spawnArgs(command, args), { windowsHide: true, ...options });
 }
 
 type KillFn = (target: number, signal: NodeJS.Signals | 0) => void;
@@ -35,7 +56,7 @@ export interface KillProcessGroupOpts {
   kill?: KillFn;
   sleep?: (ms: number) => Promise<void>;
   /** Windows tree-kill（默认 taskkill /T /F）。 */
-  taskkill?: (pid: number) => void;
+  taskkill?: (pid: number) => void | Promise<void>;
 }
 
 /**
@@ -67,11 +88,19 @@ export async function killProcessGroup(
   if (isWin) {
     const taskkill =
       opts.taskkill ??
-      ((p: number): void => {
-        spawnProcess('taskkill', ['/pid', String(p), '/T', '/F'], { stdio: 'ignore' }).on('error', () => undefined);
-      });
+      ((p: number) => new Promise<void>((resolve) => {
+        const child = spawnProcess('taskkill', ['/pid', String(p), '/T', '/F'], { stdio: 'ignore' });
+        const timer = setTimeout(() => {
+          child.kill();
+          resolve();
+        }, graceMs);
+        timer.unref();
+        const done = () => { clearTimeout(timer); resolve(); };
+        child.once('error', done);
+        child.once('close', done);
+      }));
     try {
-      taskkill(pid);
+      await taskkill(pid);
     } catch {
       /* ignore */
     }
@@ -104,13 +133,48 @@ export async function killProcessGroup(
   groupSignal('SIGKILL');
 }
 
+/** Capture bounded output from probes such as `--version`, without blocking the event loop. */
+export async function readCliOutput(command: string, args: readonly string[], timeoutMs: number): Promise<string | null> {
+  return new Promise(resolve => {
+    let child: ChildProcess;
+    try {
+      child = spawnProcess(command, args, {
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let stdout = '';
+    let timedOut = false;
+    const finish = (value: string | null) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const exited = () => child.exitCode !== null || child.signalCode !== null;
+      void killProcessGroup(child.pid, exited).then(() => {
+        child.stdout?.destroy();
+        finish(null);
+      });
+    }, timeoutMs);
+    child.stdout?.setEncoding('utf8').on('data', (data: string) => {
+      if (stdout.length < 64 * 1024) stdout += data;
+    });
+    child.once('error', () => { if (!timedOut) finish(null); });
+    child.once('close', code => { if (!timedOut) finish(code === 0 ? stdout.trim() || null : null); });
+  });
+}
+
 /** Synchronous counterpart of {@link spawnProcess} (same Windows `.cmd` + hide fix). */
 export function spawnProcessSync(
   command: string,
   args: readonly string[] = [],
   options: SpawnSyncOptions = {},
 ) {
-  return crossSpawn.sync(command, [...args], { windowsHide: true, ...options });
+  return crossSpawn.sync(...spawnArgs(command, args), { windowsHide: true, ...options });
 }
 
 /**

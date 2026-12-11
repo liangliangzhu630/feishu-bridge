@@ -1,7 +1,7 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createWebServer, type WebServer } from '../src/web/server';
 import { NotWiredYetError, type AdminService } from '../src/admin/service';
@@ -826,6 +826,32 @@ describe('web server · 日志', () => {
     expect(await res.text()).toContain('ws');
   });
 
+  it('exports all retained dates and console logs to a single local TXT with credential redaction', async () => {
+    writeFileSync(join(logDir, '2026-01-01.log'), JSON.stringify({
+      event: '最早的日志', payload: { appSecret: 'test-app-secret' },
+    }) + '\n');
+    writeFileSync(join(logDir, '2026-01-04.console.log'),
+      'Harness turn failed: Insufficient Balance (request_id: trace-402)\r\n'
+      + 'Authorization: Bearer abc-test-token https://localhost/?token=local-test-token&code=oauth-test-code\n');
+    writeFileSync(join(logDir, 'config.json'), 'unrelated-file-sentinel');
+    const post = { method: 'POST' };
+    expect((await get('/api/logs/export', post)).status).toBe(401);
+    expect((await authed('/api/logs/export', { ...post, headers: { Origin: 'https://example.test' } })).status).toBe(403);
+
+    const response = await authed('/api/logs/export', post);
+    expect(response.status).toBe(200);
+    const { path } = await jsonOf(response);
+    expect(dirname(path)).toBe(join(logDir, 'exports'));
+    expect(path).toMatch(/\.txt$/);
+    const content = readFileSync(path, 'utf8');
+    expect(content).toContain('最早的日志');
+    expect(content).toContain('Insufficient Balance (request_id: trace-402)');
+    expect(content).toContain('[已隐藏]');
+    for (const sentinel of ['test-app-secret', 'abc-test-token', 'local-test-token', 'oauth-test-code', 'unrelated-file-sentinel']) {
+      expect(content).not.toContain(sentinel);
+    }
+  });
+
   it('GET /api/logs/stream：SSE 推送已有日志尾部 + 追加增量', async () => {
     const today = new Date().toISOString().slice(0, 10);
     const file = join(logDir, `${today}.log`);
@@ -858,6 +884,41 @@ describe('web server · 日志', () => {
     expect(buf).toContain('data: {"event":"second-line"}');
     ac.abort();
   }, 10_000);
+});
+
+describe('packaged Vue console', () => {
+  it('serves Vue and its assets behind the existing console cookie', async () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'bridge-vue-test-')));
+    mkdirSync(join(dir, 'assets'));
+    writeFileSync(join(dir, 'index.html'), '<div id="app">Packaged Vue</div>');
+    writeFileSync(join(dir, 'assets', 'index-check.js'), 'void 0;');
+    writeFileSync(join(dir, 'private.txt'), 'outside the static file allowlist');
+    const server = createWebServer({ service: stubService(), token: TOKEN, vueDir: dir, logDir: dir });
+    try {
+      const { port, url } = await server.listen(0);
+      const local = `http://127.0.0.1:${port}`;
+      const boot = await fetch(url, { redirect: 'manual' });
+      expect(boot.status).toBe(302);
+      expect(boot.headers.get('location')).toBe('/');
+      const cookie = boot.headers.get('set-cookie')!.split(';')[0]!;
+      const authorized = (path: string) => fetch(local + path, { headers: { cookie } });
+      const page = await authorized('/bots');
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('Packaged Vue');
+      expect(page.headers.get('cache-control')).toBe('no-store');
+      expect((await fetch(local + '/assets/index-check.js')).status).toBe(401);
+      const script = await authorized('/assets/index-check.js');
+      expect(script.status).toBe(200);
+      expect(script.headers.get('content-type')).toContain('javascript');
+      expect(await script.text()).toBe('void 0;');
+      expect((await authorized('/assets/missing.js')).status).toBe(404);
+      expect((await authorized('/private.txt')).status).toBe(404);
+      expect((await jsonOf(await authorized('/api/state'))).bots[0].appId).toBe('cli_a');
+    } finally {
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('personal task management HTTP boundary', () => {

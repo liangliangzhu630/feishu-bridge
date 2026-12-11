@@ -36,7 +36,7 @@ export function desktopModels() {
   const dispose = () => rmSync(dir,{recursive:true,force:true});
   try {
     writeFileSync(path, entries.join('\n'), { mode: 0o600 });
-    return { path, dispose, selection: selected ? JSON.stringify([selected.provider, selected.model]) : undefined };
+    return { path, dispose, selected };
   } catch (error) {
     dispose();
     throw error;

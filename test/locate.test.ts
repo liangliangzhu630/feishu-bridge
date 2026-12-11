@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { codexVersion, codexVersionAsync, resolveCodexBin } from '../src/agent/codex-appserver/locate';
+import { paths } from '../src/config/paths';
 import { writeNodeExecutable } from './helpers/node-executable';
 
 // locate 模块级缓存（QW-9）：bin/版本只在成功时缓存、force 强制重探、同步与
@@ -42,12 +43,12 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe('resolveCodexBin 缓存', () => {
   it('命中后不重探；force 重探；缓存路径消失则自动失效', () => {
-    const a = join(dir, 'codex-a');
-    const b = join(dir, 'codex-b');
-    writeFileSync(a, '');
-    writeFileSync(b, '');
+    const { bin: a } = writeNodeExecutable(dir, 'codex-a', '');
+    const { bin: b } = writeNodeExecutable(dir, 'codex-b', '');
 
     expect(withCodexBinEnv(a, () => resolveCodexBin({ force: true }))).toBe(a);
     // 环境换了但缓存仍有效（路径还存在）→ 不重探
@@ -57,6 +58,38 @@ describe('resolveCodexBin 缓存', () => {
     // 缓存的 bin 被删 → existsSync 复验失败，自动重探
     rmSync(b);
     expect(withCodexBinEnv(a, () => resolveCodexBin())).toBe(a);
+  });
+
+  it.skipIf(process.platform !== 'win32')('finds the Windows desktop cache without PATH and prefers an active CLI', () => {
+    const cache = join(dir, 'OpenAI', 'Codex', 'bin', 'desktop-release');
+    mkdirSync(cache, { recursive: true });
+    const desktopExe = join(cache, 'codex.exe');
+    writeFileSync(desktopExe, '');
+    vi.stubEnv('LOCALAPPDATA', dir);
+    vi.stubEnv('APPDATA', dir);
+    vi.stubEnv('ProgramFiles', dir);
+    vi.stubEnv('USERPROFILE', dir);
+    vi.stubEnv('PATH', '');
+    vi.stubEnv('Path', '');
+    for (const key of [
+      'CODEX_BIN', 'CODEX_CLI_PATH', 'CODEX_INSTALL_DIR', 'CODEX_HOME', 'PNPM_HOME',
+      'NPM_CONFIG_PREFIX', 'npm_config_prefix', 'NPM_CONFIG_GLOBAL_BIN_DIR', 'npm_config_global_bin_dir',
+      'NVM_BIN', 'NVM_SYMLINK', 'VOLTA_HOME', 'BUN_INSTALL', 'XDG_DATA_HOME',
+    ]) {
+      vi.stubEnv(key, undefined);
+    }
+    const privateBinDir = paths.codexCliBinDir;
+    paths.codexCliBinDir = join(dir, 'private');
+    try {
+      expect(resolveCodexBin({ force: true })).toBe(desktopExe);
+
+      const npmGlobal = join(dir, 'npm');
+      mkdirSync(npmGlobal);
+      const { bin } = writeNodeExecutable(npmGlobal, 'codex', 'console.log("codex-cli 1.2.3");');
+      expect(resolveCodexBin({ force: true })).toBe(bin);
+    } finally {
+      paths.codexCliBinDir = privateBinDir;
+    }
   });
 });
 
