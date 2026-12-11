@@ -1,5 +1,8 @@
 import { readPermissionList, type PermissionListReport } from '../config/permission-list';
 import { voiceView } from '../voice/view';
+import { personalView, type PersonalView } from '../personal-tasks/view';
+import { readState as readPersonalState } from '../personal-tasks/store';
+import type { Action as PersonalAction } from '../personal-tasks/types';
 import type { VoiceAction, VoiceView } from '../voice/types';
 import { readFile, rm } from 'node:fs/promises';
 import { loadBots, setActiveBots, removeBot } from '../config/bots';
@@ -7,6 +10,7 @@ import { botPaths, botDir } from '../config/paths';
 import { removeSecret } from '../config/keystore';
 import {
   getCompletionReminderConfig,
+  resolveOwner,
   isComplete,
   secretKeyForApp,
   type AppConfig,
@@ -95,6 +99,8 @@ import type { AdminWriteOp } from './ops';
  * 切目录会把在跑 bot 的 paths 指到别的 bot（第一棒遗留的坑，本棒修掉）。
  */
 export interface AdminService {
+  getPersonalTasks(botId: string): Promise<PersonalView>;
+  setPersonalTasks(botId: string, action: PersonalAction): Promise<void>;
   getVoice(botId: string): Promise<VoiceView>;
   setVoice(botId: string, action: VoiceAction): Promise<void>;
   /** 全部已注册 bot + 进程在跑状态（daemon 内 = 真实 WS 状态；预览 = 锁文件探测）。 */
@@ -573,6 +579,14 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       const cfg = await loadConfig(botPaths(botId).configFile);
       if (!isComplete(cfg)) throw new Error('机器人配置不完整');
       return voiceView(cfg);
+    },
+    async getPersonalTasks(botId) {
+      const p = botPaths(botId), cfg = await loadConfig(p.configFile);
+      if (!isComplete(cfg)) throw new Error('机器人配置不完整');
+      return personalView(await readPersonalState(p.dir), resolveOwner(cfg), botId, cfg.accounts.app.tenant, cfg.preferences?.defaultProjectBackend);
+    },
+    async setPersonalTasks(botId, value) {
+      await executeWrite(botId, '个人任务', { kind: 'personalTasks', value });
     },
     async setVoice(botId: string, value: VoiceAction): Promise<void> {
       await executeWrite(botId, '语音转文字', { kind: 'voice', value });

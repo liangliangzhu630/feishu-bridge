@@ -63,7 +63,7 @@
             <span v-else class="text-gray">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="235" fixed="right">
           <template #default="{ row }">
             <el-button text type="primary" size="small" @click="showSetupStatus(row as AdminBot)">
               初始化
@@ -71,6 +71,7 @@
             <el-button text type="danger" size="small" @click="handleDelete(row as AdminBot)">
               删除
             </el-button>
+            <el-button text type="primary" size="small" @click="personalId = row.appId">个人任务</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -80,6 +81,7 @@
       </el-empty>
     </el-card>
 
+    <PersonalTasks v-if="personalId" :key="personalId" :app-id="personalId" :token="consoleToken()" @close="personalId = ''" />
     <!-- 添加机器人对话框 -->
     <el-dialog v-model="showRegisterDialog" title="添加机器人" width="560px" :close-on-click-modal="false" align-center @close="resetRegister">
       <div v-if="!qrData" class="register-step-1">
@@ -199,6 +201,9 @@
 
 <script setup lang="ts">
 import { ref, shallowRef, watch, onMounted, onUnmounted } from 'vue'
+import PersonalTasks from '../components/PersonalTasks.vue'
+const personalId = ref('')
+const consoleToken = () => localStorage.getItem('token') || undefined
 import {
   listBots,
   getSetupStatus,

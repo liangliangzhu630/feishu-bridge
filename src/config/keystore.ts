@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname, userInfo } from 'node:os';
 import { dirname } from 'node:path';
 import { paths } from './paths';
@@ -57,17 +57,30 @@ async function writeStore(store: StoreFile): Promise<void> {
 async function loadOrCreateSalt(): Promise<Buffer> {
   try {
     const buf = await readFile(paths.keystoreSaltFile);
-    if (buf.length === KEY_LEN) return buf;
+    if (buf.length !== KEY_LEN) throw new Error('Invalid local keystore salt');
+    return buf;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
   const salt = randomBytes(KEY_LEN);
   await mkdir(dirname(paths.keystoreSaltFile), { recursive: true });
-  const tmp = `${paths.keystoreSaltFile}.tmp-${process.pid}`;
-  await writeFile(tmp, salt);
-  await chmod(tmp, 0o600);
-  await rename(tmp, paths.keystoreSaltFile);
-  return salt;
+  const tmp = `${paths.keystoreSaltFile}.tmp-${randomBytes(8).toString('hex')}`;
+  try {
+    await writeFile(tmp, salt, { flag: 'wx', mode: 0o600 });
+    // App secrets and per-bot OAuth tokens all share this salt. If another
+    // process created it first, use that one without ever rotating it here.
+    try {
+      await link(tmp, paths.keystoreSaltFile);
+      return salt;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const existing = await readFile(paths.keystoreSaltFile);
+      if (existing.length !== KEY_LEN) throw new Error('Invalid local keystore salt');
+      return existing;
+    }
+  } finally {
+    await rm(tmp, { force: true });
+  }
 }
 
 async function deriveKey(): Promise<Buffer> {
@@ -123,4 +136,13 @@ export async function removeSecret(id: string): Promise<boolean> {
 export async function listSecretIds(): Promise<string[]> {
   const store = await readStore();
   return Object.keys(store.entries);
+}
+
+/** Isolated envelopes for frequently rotated, per-bot OAuth credentials. They
+ * reuse the host keystore key without racing the shared app-secret index. */
+export async function sealLocalSecret(value: string): Promise<string> {
+  return JSON.stringify(encrypt(await deriveKey(), value));
+}
+export async function unsealLocalSecret(value: string): Promise<string> {
+  return decrypt(await deriveKey(), JSON.parse(value) as Envelope);
 }

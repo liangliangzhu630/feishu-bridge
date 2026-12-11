@@ -4,9 +4,16 @@ import 'element-plus/theme-chalk/el-button.css';
 import './console.css';
 import Shell from './App.vue';
 import AgentPicker from './AgentPicker.vue';
+import PersonalTasks from './src/components/PersonalTasks.vue';
 export { navigation, confirmation } from './state';
 
 createApp(Shell).mount('#bridge-shell');
+export function openPersonalTasks(appId: string) {
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  const app = createApp(PersonalTasks, { appId, onClose() { app.unmount(); root.remove(); } });
+  app.mount(root);
+}
 import ScanBot from './ScanBot.vue';
 let picker: App | undefined;
 export function closeWizardStep() {

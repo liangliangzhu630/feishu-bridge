@@ -1,9 +1,10 @@
 import { createLarkChannel, Domain, type LarkChannel } from '@larksuiteoapi/node-sdk';
-import type { AdminWriteOp } from '../admin/ops';
-import type { AppConfig } from '../config/schema';
+import { AdminWriteError, type AdminWriteOp } from '../admin/ops';
+import { resolveOwner, type AppConfig } from '../config/schema';
 import { log } from '../core/logger';
 import { sep } from 'node:path';
 import { createOrchestrator } from './handle-message';
+import { createPersonalTasks } from '../personal-tasks/runtime';
 import { paths } from '../config/paths';
 import { listProjects } from '../project/registry';
 import { createCliBridgeService, shouldStartCliBridge } from '../cli-bridge';
@@ -83,7 +84,15 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
     isBoundProject: cwdIsBoundProject,
   });
   const orchestrator = createOrchestrator(channel, opts.cfg, opts.fallbackCwd, cliBridge);
-  channel.on('message', orchestrator.onMessage);
+  const personal = createPersonalTasks(opts.cfg, opts.appSecret, channel, orchestrator.personalRunner);
+  let personalReady = false;
+  channel.on('message', msg => {
+    const owner = resolveOwner(opts.cfg);
+    if (personalReady && owner && msg.chatType === 'group' && msg.mentions.some(mention => mention.openId === owner)) {
+      personal.observePush(msg.messageId);
+    }
+    return orchestrator.onMessage(msg);
+  });
   channel.on('cardAction', orchestrator.dispatcher.handle);
   // Cloud-doc comments: @bot in a doc comment (drive.notice.comment_add_v1) →
   // reply in the same comment thread.
@@ -143,6 +152,12 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
   channel.on('reconnected', () => log.info('ws', 'reconnected'));
 
   await channel.connect();
+  try {
+    await personal.start();
+    personalReady = true;
+  } catch (err) {
+    log.fail('personal-tasks', err, { phase: 'start' });
+  }
   // Never let an optional local-agent IPC bind failure (EADDRINUSE/EACCES) tear
   // down an already-connected bot — log and stay up, mirroring shutdown's catch.
   if (shouldStartCliBridge(opts.cfg)) {
@@ -154,9 +169,15 @@ export async function startBridge(opts: BridgeOptions): Promise<BridgeHandle> {
   const shutdown = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    const stoppingPersonal = personal.stop();
     await orchestrator.shutdown();
+    await stoppingPersonal;
     await cliBridge.shutdown().catch((err) => log.fail('cli-bridge', err, { phase: 'shutdown' }));
     await channel.disconnect().catch((err) => log.fail('ws', err, { phase: 'disconnect' }));
   };
-  return { channel, adminExecute: orchestrator.adminExecute, shutdown };
+  return { channel, adminExecute: async op => {
+    if (op.kind !== 'personalTasks') return orchestrator.adminExecute(op);
+    try { await personal.action(op.value); }
+    catch (e) { throw new AdminWriteError(e instanceof Error ? e.message : '个人任务操作失败'); }
+  }, shutdown };
 }

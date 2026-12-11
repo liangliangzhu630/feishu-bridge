@@ -1,5 +1,6 @@
 import { visibleCatalog } from '../agent/catalog';
 import { validateVoiceAction } from '../voice/service';
+import { validateAction as validatePersonalAction } from '../personal-tasks/parse';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, watch, type FSWatcher } from 'node:fs';
@@ -333,6 +334,27 @@ export function createWebServer(opts: WebServerOptions): WebServer {
     if (req.method === 'GET' && setupMatch) {
       const status = await opts.service.getSetupStatus(decodeURIComponent(setupMatch[1]!));
       sendJson(res, 200, status);
+      return;
+    }
+
+    const personalMatch = /^\/api\/bots\/([A-Za-z0-9_-]+)\/personal-tasks$/.exec(pathName);
+    if (personalMatch && (req.method === 'GET' || req.method === 'POST')) {
+      const id = personalMatch[1]!;
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'GET') { sendJson(res, 200, await opts.service.getPersonalTasks(id)); return; }
+      if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+        sendJson(res, 415, { error: 'invalid_content_type', message: '请求体必须使用 application/json' });
+        return;
+      }
+      let action;
+      try { action = validatePersonalAction(await readJsonBody(req)); }
+      catch (e) { sendJson(res, 400, { error: 'invalid_input', message: e instanceof Error ? e.message : '无效操作' }); return; }
+      try { await opts.service.setPersonalTasks(id, action); sendJson(res, 200, { ok: true }); }
+      catch (e) {
+        if (e instanceof AdminWriteError || e instanceof NotWiredYetError)
+          sendJson(res, 409, { error: 'write_rejected', message: e.message });
+        else sendJson(res, 503, { error: 'worker_unavailable', message: '操作未完成，请确认机器人正在运行' });
+      }
       return;
     }
 

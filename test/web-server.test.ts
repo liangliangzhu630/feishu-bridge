@@ -6,10 +6,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createWebServer, type WebServer } from '../src/web/server';
 import { NotWiredYetError, type AdminService } from '../src/admin/service';
 import { AdminWriteError } from '../src/admin/ops';
+import { personalView } from '../src/personal-tasks/view';
 
 // 内存 stub：server 层单测不碰真实文件/注册表（service 自有专门的集成测试）。
 function stubService(): AdminService {
   return {
+    async getPersonalTasks() {
+      return personalView({ version: 1, tasks: [], ignored: [], templates: [] }, 'ou_owner', 'cli_a', 'feishu', 'claude-agent');
+    },
+    async setPersonalTasks() {},
     async getVoice() { return { enabled: false, feishu: { state: 'unchecked' as const, message: '尚未检测' }, result: '尚未测试', grantUrl: 'https://open.feishu.cn/' }; },
     async setVoice() {},
     async listBots() {
@@ -853,6 +858,24 @@ describe('web server · 日志', () => {
     expect(buf).toContain('data: {"event":"second-line"}');
     ac.abort();
   }, 10_000);
+});
+
+describe('personal task management HTTP boundary', () => {
+  const path = '/api/bots/cli_a/personal-tasks';
+  it('protects settings and decisions with the console token', async () => {
+    expect((await get(path)).status).toBe(401);
+    expect((await get(path, { method: 'POST', body: '{"kind":"authorize"}' })).status).toBe(401);
+    const res = await authed(path);
+    expect(res.status).toBe(200); expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await jsonOf(res)).toMatchObject({ authorized: false, tasks: [], ignored: [], defaultAgentName: 'Claude' });
+  });
+  it('allows authorization directly and rejects client-supplied Agent settings', async () => {
+    const post = (body: object) => authed(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await post({ kind: 'execute', command: 'ignored' })).status).toBe(400);
+    expect((await post({ kind: 'configure', value: { cwd: logDir, backend: 'codex-appserver', mode: 'qa' } })).status).toBe(400);
+    expect((await post({ kind: 'approve', id: 'om_known' })).status).toBe(400);
+    expect((await post({ kind: 'authorize' })).status).toBe(200);
+  });
 });
 
 describe('voice settings HTTP boundary', () => {

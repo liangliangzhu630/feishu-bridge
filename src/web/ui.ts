@@ -1619,6 +1619,9 @@ ${UI_PURE_JS}
     hh.appendChild(document.createTextNode('📡 ' + (b.botName || b.name) + ' '));
     var hright = el('span', 'right');
     var sw = el('button', 'btn' + (b.active ? ' primary' : ''), b.active ? '✅ 已启用' : '⛔ 已停用');
+    var tasksButton = el('button', 'btn', '个人任务');
+    tasksButton.onclick = function () { BridgeUI.openPersonalTasks(botId); };
+    hright.appendChild(tasksButton);
     sw.onclick = function () { toggleBotEnabled(b); };
     hright.appendChild(sw);
     var del = el('button', 'btn danger', '🗑️ 删除');

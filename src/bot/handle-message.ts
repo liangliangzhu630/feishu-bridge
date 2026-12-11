@@ -1,3 +1,4 @@
+import { personalRunner } from '../personal-tasks/runner';
 import { assertClaudePlatformMode } from '../agent/claude-agent/permission';
 import { registerVoiceConsole } from './voice-console';
 import { createVoiceService } from '../voice/service';
@@ -523,6 +524,7 @@ interface RunReaction {
 }
 
 export interface Orchestrator {
+  personalRunner: ReturnType<typeof personalRunner>;
   onMessage: (msg: NormalizedMessage) => Promise<void>;
   /** `comment` event handler: @bot in a cloud-doc comment → reply in-thread. */
   onComment: (evt: CommentEvent) => Promise<void>;
@@ -5759,7 +5761,10 @@ export function createOrchestrator(
     if (op.kind === 'setCompletionReminder') refreshCompletionReminderCards();
   };
 
-  return { onMessage, onComment, onBotAddedToChat, onBotRemovedFromChat, onReaction, onBotMenu, dispatcher, adminExecute, shutdown };
+  return {
+    personalRunner: personalRunner(sema, backendFor, currentIdleMs, fallbackCwd, () => cfg.preferences?.defaultProjectBackend),
+    onMessage, onComment, onBotAddedToChat, onBotRemovedFromChat, onReaction, onBotMenu, dispatcher, adminExecute, shutdown,
+  };
 }
 
 /** Resolve a message's thread_id via raw API (reply response omits it). The

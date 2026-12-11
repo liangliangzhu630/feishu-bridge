@@ -37,6 +37,7 @@ import {
 
 /** Web/IPC 写操作的序列化形态（supervisor → bot 子进程经 process.send 转发）。 */
 export type AdminWriteOp =
+  | { kind: 'personalTasks'; value: import('../personal-tasks/types').Action }
   | { kind: 'voice'; value: import('../voice/types').VoiceAction }
   | { kind: 'switchBackend'; project: string; backend: string }
   | {
@@ -378,6 +379,7 @@ export async function runAdminWriteOp(
   deps: AdminWriteExecutorDeps,
 ): Promise<AdminWriteOutcome | AdminPreferencesWriteOutcome | { ok: true }> {
   switch (op.kind) {
+    case 'personalTasks': return { ok: false, reason: '请在运行中的机器人内管理个人任务' };
     case 'voice':
       if (!deps.voiceAction) return { ok: false, reason: '语音服务未就绪' };
       try { await deps.voiceAction(op.value); return { ok: true }; }
