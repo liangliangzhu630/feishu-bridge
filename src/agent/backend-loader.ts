@@ -124,11 +124,9 @@ export function isBackendBinInstalled(binName: string): boolean {
  * 绝不抛错。
  */
 import { harnessBinary } from './harness-locate';
-import { locateCursorCli } from './cursor-acp/locate';
 export function isBackendEntryInstalled(entry: BackendCatalogEntry): boolean {
   const { kind, binName, pkg } = entry.dep;
   if (entry.id === 'dsh-acp') return harnessBinary() !== undefined;
-  if (entry.id === 'cursor-acp') return locateCursorCli() !== undefined;
   if (kind === 'external-cli') return false;
   if (binName) return isBackendBinInstalled(binName);
   return pkg ? isBackendDepInstalled(pkg) : false;

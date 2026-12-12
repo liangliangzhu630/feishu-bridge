@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildRelauncherPowershell,
   encodePowershellCommand,
+  readLiveWinServicePid,
   runWinRelaunch,
   type WinRelaunchDeps,
 } from '../src/service/win-startup';
@@ -121,6 +122,20 @@ function makeWorld(opts: { aliveInitially?: boolean; diesAfterProbes?: number })
 }
 
 describe('runWinRelaunch (ordering: kill → wait for death → startNow)', () => {
+  it('ignores a service.pid whose PID now belongs to a newer process', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stale-service-pid-'));
+    const file = join(dir, 'service.pid');
+    try {
+      writeFileSync(file, String(process.pid));
+      expect(readLiveWinServicePid(file)).toBe(process.pid);
+      const stale = new Date(Date.now() - 86_400_000);
+      utimesSync(file, stale, stale);
+      expect(readLiveWinServicePid(file)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('kills the old daemon, waits until it is dead, then starts new with the carried env, then clears', async () => {
     const w = makeWorld({ aliveInitially: true, diesAfterProbes: 3 });
     await runWinRelaunch(w.deps);
@@ -163,6 +178,18 @@ describe('runWinRelaunch (ordering: kill → wait for death → startNow)', () =
     expect(w.events).not.toContain('taskkill');
     expect(w.events).toContain('start');
     expect(w.wasCleared()).toBe(true);
+  });
+
+  it.each([500, undefined])('does not kill an old PID unless its recorded process is confirmed (start=%s)', async (startTime) => {
+    const w = makeWorld({ diesAfterProbes: Infinity });
+    await runWinRelaunch({
+      ...w.deps,
+      claimRequest: () => ({ oldPid: 4242, oldStartedAt: 100, envPath: '', userProfile: '', nonce: 'test' }),
+      processStartMs: () => startTime,
+    });
+    expect(w.events).not.toContain('taskkill');
+    if (startTime === undefined) expect(w.events).not.toContain('start');
+    else expect(w.events).toContain('start');
   });
 
   it('ABORTS (does NOT start a second instance) if the old daemon refuses to die', async () => {

@@ -384,11 +384,16 @@ describe('Feishu wire contract and existing Agent adapter', () => {
     const cwd = await realpath(tmpdir());
     const claudeBot = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'claude-agent');
     const harnessBot = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'dsh-acp');
-    const cursorBot = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'cursor-acp');
     expect(await claudeBot.selectTarget(signal)).toEqual({ cwd, backend: 'claude-agent' });
     expect(await harnessBot.selectTarget(signal)).toEqual({ cwd, backend: 'dsh-acp' });
-    expect(await cursorBot.selectTarget(signal)).toEqual({ cwd, backend: 'cursor-acp' });
-    expect(backendFor.mock.calls).toEqual([['claude-agent'], ['dsh-acp'], ['cursor-acp']]);
+    expect(backendFor.mock.calls).toEqual([['claude-agent'], ['dsh-acp']]);
+  });
+  it('uses the normal Agent order when a bot still names a retired backend', async () => {
+    const backendFor = vi.fn((id: string) => ({ id, isAvailable: async () => id === 'dsh-acp', startThread: vi.fn() }));
+    const cwd = await realpath(tmpdir());
+    const runner = personalRunner(new Semaphore(1), backendFor, () => 1000, cwd, () => 'cursor-acp');
+    expect(await runner.selectTarget(new AbortController().signal)).toEqual({ cwd, backend: 'dsh-acp' });
+    expect(backendFor.mock.calls).toEqual([['codex-appserver'], ['claude-agent'], ['dsh-acp']]);
   });
   it('keeps a task queued when its bot’s default Agent is unavailable', async () => {
     const backendFor = vi.fn((id: string) => ({ id, isAvailable: async () => id === 'codex-appserver', startThread: vi.fn() }));

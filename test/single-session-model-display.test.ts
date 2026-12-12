@@ -6,7 +6,7 @@ const fake = vi.hoisted(() => ({
   record: undefined as any,
   getProjectByChatId: vi.fn(),
   joinExistingGroup: vi.fn(),
-  backend: { capabilities: { steer: true }, id: 'codex', listModels: vi.fn(async () => []), resumeThread: vi.fn(), startThread: vi.fn() },
+  backend: { capabilities: { steer: true }, id: 'codex-appserver', listModels: vi.fn(async () => []), resumeThread: vi.fn(), startThread: vi.fn() },
   final: vi.fn(async () => true),
   createCard: vi.fn(async () => 'card'),
   send: vi.fn(async () => ({})),
@@ -166,7 +166,7 @@ describe('Feishu private chat', () => {
   });
 
   it('recreates a missing private agent session and delivers the original prompt', async () => {
-    fake.record = { threadId:'chat', chatId:'chat', sessionId:'missing', backend:'codex',
+    fake.record = { threadId:'chat', chatId:'chat', sessionId:'missing', backend:'codex-appserver',
       cwd:'/test', summary:'', model:'chosen-model' };
     const run = thread('RECOVERY_OK');
     fake.backend.resumeThread.mockRejectedValue(new Error('Claude session not found'));
@@ -177,6 +177,21 @@ describe('Feishu private chat', () => {
     expect(fake.record.sessionId).toBe('host');
     run.turns[0]!.resolve();
     await until(() => expect(JSON.stringify(fake.final.mock.calls)).toContain('RECOVERY_OK'));
+  });
+
+  it('starts a fresh session with project defaults when the saved backend was removed', async () => {
+    fake.record = { threadId: 'chat', chatId: 'chat', sessionId: 'retired-session', backend: 'cursor-acp',
+      cwd: '/test', summary: '', model: 'retired-model', effort: 'low' };
+    const run = thread();
+    fake.backend.startThread.mockResolvedValue(run.t);
+    const bot = setup();
+    await bot.onMessage(message('继续任务'));
+    await until(() => expect(run.consumed[0]?.text).toContain('继续任务'));
+    expect(fake.backend.resumeThread).not.toHaveBeenCalled();
+    const selected = { model: 'chosen-model', effort: 'xhigh' };
+    expect(fake.backend.startThread).toHaveBeenCalledWith(expect.objectContaining(selected));
+    expect(fake.record).toMatchObject({ ...selected, backend: 'codex-appserver', sessionId: 'host' });
+    run.turns[0]!.resolve();
   });
 
   it('rejects an untrusted private sender before any agent starts', async () => {
@@ -214,7 +229,7 @@ describe('single-session model display', () => {
 
   it.each([false, true])('repairs missing metadata without replacing an existing selection (hasSelection=%s)', async (hasSelection) => {
     const selected = hasSelection ? { model: 'existing-model', effort: 'high' } : {};
-    fake.record = { threadId: 'chat', chatId: 'chat', sessionId: 'host', backend: 'codex', cwd: '/test', summary: '', ...selected };
+    fake.record = { threadId: 'chat', chatId: 'chat', sessionId: 'host', backend: 'codex-appserver', cwd: '/test', summary: '', ...selected };
     const run = thread();
     fake.backend.resumeThread.mockResolvedValue(run.t);
     const o = setup();

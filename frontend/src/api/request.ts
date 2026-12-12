@@ -1,6 +1,10 @@
 import axios from 'axios'
-import type { AxiosResponse } from 'axios'
+import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 import { ElMessage } from 'element-plus'
+
+export interface BridgeRequestConfig extends AxiosRequestConfig {
+  silent?: boolean
+}
 
 const request = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
@@ -26,7 +30,8 @@ request.interceptors.response.use(
     return response
   },
   (error) => {
-    if (axios.isCancel(error)) return Promise.reject(error)
+    const config: BridgeRequestConfig | undefined = error.config
+    if (axios.isCancel(error) || config?.silent) return Promise.reject(error)
     const status = error.response?.status
     const message = error.response?.data?.message || error.message || '网络错误'
     if (status === 401) {

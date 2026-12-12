@@ -14,17 +14,18 @@ afterAll(() => {
 describe('web 控制台发现文件（daemon ↔ `web` 命令的接头）', () => {
   it('publish → 0600 权限 + read 原样读回（pid 活体 = 本进程）', () => {
     const file = join(dir, 'a.json');
-    publishWebConsole({ port: 7866, token: 'tok-1', pid: process.pid, startedAt: 42 }, file);
+    const record = { port: 7866, token: 'tok-1', pid: process.pid, startedAt: Date.now() };
+    publishWebConsole(record, file);
     if (process.platform !== 'win32') {
       expect(statSync(file).mode & 0o777).toBe(0o600); // token 文件仅属主可读
     }
-    expect(readWebConsole(file)).toEqual({ port: 7866, token: 'tok-1', pid: process.pid, startedAt: 42 });
+    expect(readWebConsole(file)).toEqual(record);
   });
 
   it('重复 publish 覆盖旧记录且权限保持 0600（unlink 后重建）', () => {
     const file = join(dir, 'b.json');
     publishWebConsole({ port: 1, token: 'old', pid: process.pid, startedAt: 1 }, file);
-    publishWebConsole({ port: 2, token: 'new', pid: process.pid, startedAt: 2 }, file);
+    publishWebConsole({ port: 2, token: 'new', pid: process.pid, startedAt: Date.now() }, file);
     expect(readWebConsole(file)?.token).toBe('new');
     if (process.platform !== 'win32') {
       expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -34,6 +35,12 @@ describe('web 控制台发现文件（daemon ↔ `web` 命令的接头）', () =
   it('持有 pid 已死 → 视为不存在（daemon 崩溃残留绝不把陈旧 token 当真）', () => {
     const file = join(dir, 'c.json');
     publishWebConsole({ port: 7866, token: 'tok', pid: 99999999, startedAt: 1 }, file);
+    expect(readWebConsole(file)).toBeUndefined();
+  });
+
+  it('忽略 PID 已被复用的旧控制台记录', () => {
+    const file = join(dir, 'reused.json');
+    publishWebConsole({ port: 7866, token: 'old', pid: process.pid, startedAt: Date.now() - 86_400_000 }, file);
     expect(readWebConsole(file)).toBeUndefined();
   });
 

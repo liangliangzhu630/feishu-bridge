@@ -27,12 +27,6 @@ describe('智能默认 effectiveDefaultBackend（detect 推导）', () => {
   it('都无 → 回退 codex-appserver 占位（doctor 会报需安装）', async () => {
     expect(await effectiveDefaultBackend({ force: true })).toBe('codex-appserver');
   });
-
-  it('Cursor 由机器人或项目显式选择', async () => {
-    available.add('cursor-acp');
-    expect(await backendForProject({ backend: 'cursor-acp' })).toBe('cursor-acp');
-    expect(await effectiveDefaultBackend({ force: true })).toBe('codex-appserver');
-  });
 });
 
 describe('backendForProject：显式优先（须为已注册后端），否则有效默认', () => {
@@ -41,9 +35,9 @@ describe('backendForProject：显式优先（须为已注册后端），否则�
     expect(await backendForProject({ backend: 'codex-appserver' })).toBe('codex-appserver');
   });
 
-  it('项目指向已移除后端（旧 claude-sdk 配置）→ 回退有效默认 codex-appserver（避免 createBackend 抛未知后端）', async () => {
+  it.each(['claude-sdk', 'cursor-acp'])('项目指向已移除后端 %s 时回退到有效默认后端', async (backend) => {
     available.add('codex-appserver');
-    expect(await backendForProject({ backend: 'claude-sdk' }, { force: true })).toBe('codex-appserver');
+    expect(await backendForProject({ backend }, { force: true })).toBe('codex-appserver');
   });
 
   it('项目没选 → 落有效默认', async () => {
@@ -58,7 +52,7 @@ describe('detectAgents：按 agent 维度分组', () => {
     available.add('dsh-acp');
     const agents = await detectAgents();
     expect(agents.map((agent) => [agent.id, agent.installed])).toEqual([
-      ['codex', true], ['deepseek', true], ['claude', false], ['cursor', false],
+      ['codex', true], ['deepseek', true], ['claude', false],
     ]);
     const codex = agents.find((a) => a.id === 'codex')!;
     expect(codex.installed).toBe(true);

@@ -11,7 +11,8 @@
         </div>
       </template>
 
-      <el-table :data="bots" v-loading="loading" stripe>
+      <el-alert v-if="statusUnavailable" type="warning" :closable="false" title="暂时无法获取机器人状态，正在重试" />
+      <el-table :data="bots" v-loading="loading" stripe row-key="appId">
         <el-table-column prop="name" label="名称" min-width="150">
           <template #default="{ row }">
             <div class="bot-name">
@@ -76,7 +77,7 @@
         </el-table-column>
       </el-table>
 
-      <el-empty v-if="!loading && bots.length === 0" description="暂无机器人，点击「添加机器人」开始">
+      <el-empty v-if="!loading && !statusUnavailable && bots.length === 0" description="暂无机器人，点击「添加机器人」开始">
         <el-button type="primary" @click="showRegisterDialog = true">添加第一个机器人</el-button>
       </el-empty>
     </el-card>
@@ -229,6 +230,10 @@ import QrcodeVue from 'qrcode.vue'
 
 const bots = ref<AdminBot[]>([])
 const loading = ref(false)
+const statusUnavailable = ref(false)
+let mounted = false
+let botsRequest: AbortController | undefined
+let botsRefresh: ReturnType<typeof setTimeout> | undefined
 const backends = ref<AdminBackendCatalogEntry[]>([])
 const installingBackend = ref('')
 let installAbort: AbortController | undefined
@@ -269,15 +274,28 @@ function openUrl(url: string) {
   window.open(url, '_blank')
 }
 
-// 加载机器人列表
-async function loadBots() {
-  loading.value = true
+// A manual refresh supersedes any pending poll. Schedule the next poll only
+// after the current request settles so slow status reads cannot pile up.
+async function loadBots(background = false) {
+  if (!mounted) return
+  clearTimeout(botsRefresh)
+  botsRequest?.abort()
+  const controller = new AbortController()
+  botsRequest = controller
+  const { signal } = controller
+  loading.value = !background
   try {
-    bots.value = await listBots()
+    const snapshot = await listBots({ signal, silent: background })
+    if (signal.aborted) return
+    bots.value = snapshot
+    statusUnavailable.value = false
   } catch {
-    bots.value = []
+    if (!signal.aborted) statusUnavailable.value = true
   } finally {
-    loading.value = false
+    if (!signal.aborted) {
+      loading.value = false
+      botsRefresh = setTimeout(() => void loadBots(true), 5000)
+    }
   }
 }
 
@@ -295,7 +313,6 @@ async function loadBackends() {
       { id: 'codex-appserver', displayName: 'AI Server', blurb: '能力最全（goal/steer/compact/resume + 真沙箱只读档）', access: 'app-server', depKind: 'external-cli', depState: 'installed', installable: false, version: '1.0.0', installedVersion: null, canUninstall: false, isDefault: true } as AdminBackendCatalogEntry,
       { id: 'dsh-acp', displayName: 'DeepSeek Harness', blurb: '使用本地 Harness 默认模型，仅支持完全访问的可信项目', access: 'acp', depKind: 'external-cli', depState: 'external-missing', installable: false, version: null, installedVersion: null, canUninstall: false, isDefault: false } as AdminBackendCatalogEntry,
       { id: 'claude-agent', displayName: 'Claude', blurb: 'Claude Code（复用本机登录和模型配置）', access: 'sdk', depKind: 'npm-ondemand', depState: 'not-installed', installable: true, approxSizeMB: 265, version: null, installedVersion: null, canUninstall: false, isDefault: false } as AdminBackendCatalogEntry,
-      { id: 'cursor-acp', displayName: 'Cursor CLI', blurb: '使用本机 Cursor CLI，支持完全访问档的文本任务', access: 'acp', depKind: 'external-cli', depState: 'external-missing', installable: false, version: null, installedVersion: null, canUninstall: false, isDefault: false },
     ]
   }
 }
@@ -401,7 +418,7 @@ async function handleDelete(row: AdminBot) {
 
 // 查看初始化状态
 function showSetupStatus(row: AdminBot) {
-  if (showSetupDialog.value && setupBot.value === row) return
+  if (showSetupDialog.value && setupBot.value?.appId === row.appId) return
   setupStatus.value = null
   setupBot.value = row
   showSetupDialog.value = true
@@ -423,12 +440,6 @@ watch([showSetupDialog, setupBot], ([open, bot], _previous, onCleanup) => {
       const status = await getSetupStatus(bot.appId, signal)
       if (signal.aborted) return
       setupStatus.value = status
-      // 注册完成时，列表可能还显示启动中的上一份快照。
-      const row = bots.value.find(item => item.appId === bot.appId)
-      if (row) {
-        row.running = status.connection.running
-        row.connection = status.connection.connection
-      }
     } catch {
       if (!signal.aborted && setupStatus.value === null) {
         setupStatus.value = {
@@ -449,11 +460,15 @@ watch([showSetupDialog, setupBot], ([open, bot], _previous, onCleanup) => {
 }, { flush: 'sync' })
 
 onMounted(() => {
+  mounted = true
   loadBots()
   loadBackends()
 })
 
 onUnmounted(() => {
+  mounted = false
+  clearTimeout(botsRefresh)
+  botsRequest?.abort()
   registerAbort?.abort()
   installAbort?.abort()
 })

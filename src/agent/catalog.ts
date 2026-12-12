@@ -134,20 +134,6 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
       ? 'Claude Code（原生 Windows 仅支持完全访问，复用本机登录）'
       : 'Claude Code（复用本机登录，只读和项目内读写使用 OS 沙箱）',
   },
-  {
-    id: 'cursor-acp',
-    agentFamily: 'cursor',
-    displayName: 'Cursor CLI',
-    access: 'acp',
-    dep: {
-      kind: 'external-cli',
-      pkg: 'cursor-agent',
-      detectHint: '安装 Cursor CLI 或 Grok Build，也可设置 CURSOR_AGENT_BIN',
-      installCmd: '安装 Cursor CLI 或 Grok Build，并在本机终端登录',
-    },
-    supportedModes: ['full'],
-    blurb: '使用本机 Cursor CLI 的登录和模型配置，支持完全访问档的文本任务',
-  },
 ];
 
 /**
@@ -160,7 +146,7 @@ export function visibleCatalog(): BackendCatalogEntry[] {
 }
 
 /** 按 id 取一条 catalog（未注册返回 undefined）。 */
-export function catalogById(id: string): BackendCatalogEntry | undefined {
+export function catalogById(id: string | undefined): BackendCatalogEntry | undefined {
   return BACKEND_CATALOG.find((e) => e.id === id);
 }
 

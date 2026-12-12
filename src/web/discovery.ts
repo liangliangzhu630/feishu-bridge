@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { paths } from '../config/paths';
+import { isRecordedProcessAlive } from '../platform/process-identity';
 
 /**
  * daemon 内嵌 Web 控制台的发现文件（~/.feishu-codex-bridge/web-console.json）。
@@ -46,7 +47,7 @@ export function readWebConsole(file: string = paths.webConsoleFile): WebConsoleR
     ) {
       return undefined;
     }
-    if (!isAlive(rec.pid)) return undefined; // daemon 崩溃残留
+    if (!isRecordedProcessAlive(rec.pid, rec.startedAt)) return undefined;
     return rec as WebConsoleRecord;
   } catch {
     return undefined;
@@ -104,15 +105,4 @@ export function stableWebConsoleToken(file: string = paths.webTokenFile): string
     /* 落盘失败 → 用进程内随机 token（丢稳定性但不崩） */
   }
   return token;
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM = 进程存在但无权 signal（不是我们的 daemon 也算「活」——读取方只
-    // 关心残留与否，归属由 clear 的 pid 校验把守）。
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
 }

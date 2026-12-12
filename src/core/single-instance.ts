@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'no
 import { dirname } from 'node:path';
 import { paths } from '../config/paths';
 import { spawnProcessSync } from '../platform/spawn';
+import { isRecordedProcessAlive } from '../platform/process-identity';
 
 /**
  * Single-instance guard. Two `start` processes sharing one Feishu app both hold
@@ -29,8 +30,6 @@ interface LockRecord {
 /** 抢锁重试上限：只覆盖瞬态（持有者刚释放 / wx 抢占者 open→write 的空文件
  * 间隙），活体持有者第一轮就会抛 BridgeAlreadyRunningError，不进重试。 */
 const CLAIM_ATTEMPTS = 5;
-/** pid 复用判定的时钟余量：ps etime 是秒粒度，再留 NTP 偏差空间。 */
-const PID_REUSE_SLACK_MS = 15_000;
 /** 空锁文件的瞬态/残留分界：抢占者 open→write 的间隙是毫秒级，超龄的空文件只
  * 可能是写入者在 open 之后、write 之前被 SIGKILL（或 ENOSPC 写失败）留下的残留
  * ——写入者从未注册 exit release（注册发生在写成功之后），没人会清，必须摘掉
@@ -65,35 +64,6 @@ export class BridgeAlreadyRunningError extends Error {
   }
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    // signal 0: existence check, doesn't actually signal the process.
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** `ps -o etime=` 反推进程启动时刻（ms epoch）。拿不到（Windows / ps 失败 /
- * 格式不识）返回 undefined——pid 复用校验是「解除误拒」的缓解项，缺数据时
- * 保守地维持原 isAlive 判定即可。 */
-function processStartMs(pid: number): number | undefined {
-  if (process.platform === 'win32') return undefined;
-  try {
-    const r = spawnProcessSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
-    if (r.status !== 0) return undefined;
-    // etime: [[dd-]hh:]mm:ss
-    const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(r.stdout).trim());
-    if (!m) return undefined;
-    const [, d, h, min, s] = m;
-    const elapsedSec = Number(d ?? 0) * 86_400 + Number(h ?? 0) * 3_600 + Number(min) * 60 + Number(s);
-    return Date.now() - elapsedSec * 1_000;
-  } catch {
-    return undefined;
-  }
-}
-
 /** `ps -o command=` 取进程的完整命令行。拿不到（Windows / ps 失败）返回 undefined。 */
 function processCommand(pid: number): string | undefined {
   if (process.platform === 'win32') return undefined;
@@ -121,12 +91,15 @@ function classifyHolder(pid: number): LockHolderKind {
  * （否则崩溃残留 + pid 复用会**误拒**启动）。 */
 function isLiveHolder(rec: Partial<LockRecord>, appId: string): boolean {
   if (!rec.pid || rec.pid === process.pid || rec.appId !== appId) return false;
-  if (!isAlive(rec.pid)) return false;
-  if (typeof rec.startedAt === 'number') {
-    const started = processStartMs(rec.pid);
-    if (started !== undefined && started > rec.startedAt + PID_REUSE_SLACK_MS) return false;
+  return isRecordedProcessAlive(rec.pid, rec.startedAt);
+}
+
+function removeStaleLock(file: string, expected: string): void {
+  try {
+    if (readFileSync(file, 'utf8') === expected) unlinkSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  return true;
 }
 
 /**
@@ -178,13 +151,7 @@ export function acquireSingleInstanceLock(appId: string, file: string = paths.pr
       } catch {
         // 文件已被并发方摘掉/接管 —— 直接重抢
       }
-      if (stale) {
-        try {
-          unlinkSync(file);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-        }
-      }
+      if (stale) removeStaleLock(file, raw);
       continue;
     }
     let rec: Partial<LockRecord>;
@@ -202,11 +169,7 @@ export function acquireSingleInstanceLock(appId: string, file: string = paths.pr
     // 残留锁（持有者已死 / pid 被无关进程复用 / 其他 app 的旧记录）→ 摘掉后回到
     // 循环顶用 wx 重抢；两个进程同时清残留时，恰一个抢到，另一个下一轮读到新
     // 活体记录后被正常拒绝。
-    try {
-      unlinkSync(file);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    }
+    removeStaleLock(file, raw);
   }
   throw new Error(
     `单实例锁竞争 ${CLAIM_ATTEMPTS} 次未果（${file}）。多为并发启动的瞬态，请稍后重试；` +

@@ -182,7 +182,7 @@ describe('createReadonlyAdminService · 只读方法（显式路径，不碰全�
     }
   });
 
-  it.each(['null', '{', '{"preferences":{"defaultProjectBackend":42}}'])(
+  it.each(['null', '{', '{"preferences":{"defaultProjectBackend":42}}', '{"preferences":{"defaultProjectBackend":"cursor-acp"}}'])(
     'listBots：单个 Bot 的异常 config %s 降级为默认值', async (config) => {
       const file = botPaths(BOT_B).configFile;
       writeFileSync(file, config, 'utf8');
@@ -335,6 +335,19 @@ describe('createAdminService · daemon 进程内（executeWrite + liveStatus 注
     });
     const bots = await daemon.listBots();
     expect(bots.find((b) => b.appId === BOT_A)!.running).toBe(false);
+  });
+
+  it('ignores a lock left by a different process that previously had the same PID', async () => {
+    const file = botPaths(BOT_A).processesFile;
+    try {
+      writeFileSync(file, JSON.stringify({ appId: BOT_A, pid: process.pid, startedAt: Date.now() - 86_400_000 }));
+      expect((await service.listBots()).find(bot => bot.appId === BOT_A)).toMatchObject({ running: false });
+
+      writeFileSync(file, JSON.stringify({ appId: BOT_A, pid: process.pid, startedAt: Date.now() }));
+      expect((await service.listBots()).find(bot => bot.appId === BOT_A)).toMatchObject({ running: true, pid: process.pid });
+    } finally {
+      rmSync(file, { force: true });
+    }
   });
 });
 

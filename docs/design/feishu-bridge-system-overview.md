@@ -197,7 +197,6 @@ flowchart TB
     factory --> codex["Codex<br/>本机 CLI / App Server JSON-RPC"]
     factory --> claude["Claude<br/>Claude Agent SDK"]
     factory --> harness["DeepSeek Harness<br/>本机 dsh / ACP"]
-    factory --> cursor["Cursor CLI<br/>本机 Cursor 或 Grok Build / ACP"]
     codex --> event["统一 AgentEvent<br/>文本 · 思考摘要 · 工具 · 终态"]
     claude --> event
     harness --> event
@@ -209,7 +208,6 @@ flowchart TB
 | **Codex** · `codex-appserver` | 找到本机 CLI，通过 stdin/stdout JSON-RPC 接入 App Server。任务会话使用独立客户端，预热池缩短启动时间，元数据查询共用常驻客户端。 | 流式任务、图片输入、steer、目标、压缩、历史会话恢复。 | macOS 和 Windows 支持只读、读写和完全访问。Bridge 在 Linux / WSL 上拒绝以 Codex 的只读或读写档启动任务。 |
 | **Claude** · `claude-agent` | 通过 Claude Agent SDK 接入，复用本机认证配置。管理端可为缺失的 SDK 按需安装。 | 流式任务、图片输入、压缩、历史会话恢复。`/goal` 由适配器运行自主任务，补充消息进入下一轮。 | macOS 和 Linux / WSL 的只读、读写使用操作系统沙箱。原生 Windows 支持完全访问档。 |
 | **DeepSeek Harness** · `dsh-acp` | 发现本机 `dsh`，启动 ACP 会话。Windows 也查找 Harness 桌面版所带的 CLI。 | 流式文本任务，附件随提示词携带本地路径。已有 ACP 会话可尝试恢复，历史选择菜单、steer、压缩和目标能力按后端声明裁剪。 | 完全访问。 |
-| **Cursor CLI** · `cursor-acp` | 发现本机 `cursor-agent` 或 `grok`，启动 ACP 会话。可通过 `CURSOR_AGENT_BIN` 指定程序。 | 流式文本任务、工具进度和取消。CLI 提供会话加载能力时可续用已保存的话题会话。 | 完全访问。 |
 
 Codex App Server 通过 `initialize`、`initialized` 握手，再用 `thread/start` 或 `thread/resume` 绑定工作目录、模型和权限。Bridge 用 `turn/start` 执行一轮，`turn/steer` 补充内容，`turn/interrupt` 中止当前轮。模型选择读取 `model/list`，推理强度按所选模型支持的值校验；`thread/list`、`thread/read` 为历史选择和预览提供数据。[App Server 客户端](../../src/agent/codex-appserver/app-server-client.ts) · [Codex 适配器](../../src/agent/codex-appserver/backend.ts) · [预热池](../../src/agent/codex-appserver/client-pool.ts)
 

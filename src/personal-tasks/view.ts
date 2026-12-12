@@ -19,10 +19,10 @@ export function personalView(s: State, owner: string | undefined, app: string, t
   const url = new URL('/app/' + encodeURIComponent(app) + '/auth', tenant === 'lark' ? 'https://open.larksuite.com' : 'https://open.feishu.cn');
   url.searchParams.set('q', USER_SCOPES.split(' ').join(','));
   url.searchParams.set('token_type', 'user');
-  const preferred = typeof defaultBackend === 'string' ? defaultBackend.trim() : '';
+  const preferred = typeof defaultBackend === 'string' ? catalogById(defaultBackend.trim()) : undefined;
   const directScan = s.directScan && { lastScan: s.directScan.lastScan, diagnostic: s.directScan.diagnostic };
   return { authorized: !!s.auth && s.auth.owner === owner, ownerRegistered: !!owner, device: s.device, cursor: s.cursor,
     lastScan: s.lastScan, diagnostic: s.diagnostic, directScan, deliveryError: s.deliveryError, templates: s.templates, tasks, ignored,
     scopes: USER_SCOPES.split(' '), permissionsUrl: url.href, backendOrder: PERSONAL_TASK_BACKENDS,
-    defaultAgentName: preferred ? catalogById(preferred)?.displayName ?? preferred : undefined };
+    defaultAgentName: preferred?.displayName };
 }

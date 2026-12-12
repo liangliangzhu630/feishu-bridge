@@ -7,7 +7,7 @@ import type { AgentEvent, AgentInput } from '../src/agent/types';
 const fake = vi.hoisted(() => ({
   groupMode: 'single' as 'single' | 'multi',
   allowedUsers: undefined as string[] | undefined,
-  backend: { capabilities: { steer: true }, id: 'codex', listModels: vi.fn(async () => []), resumeThread: vi.fn(), startThread: vi.fn() },
+  backend: { capabilities: { steer: true }, id: 'codex-appserver', listModels: vi.fn(async () => []), resumeThread: vi.fn(), startThread: vi.fn() },
   voice: vi.fn(async (_channel: unknown, msg: NormalizedMessage) => ({ text: '语音正文', voice: { messageId: msg.messageId, text: '语音正文', transcribed: true } })),
   live: vi.fn(),
   final: vi.fn(async (..._args: unknown[]) => true),
@@ -24,7 +24,7 @@ vi.mock('../src/project/registry', async (original) => ({
 }));
 vi.mock('../src/bot/session-store', async (original) => ({
   ...await original<object>(),
-  getSession: async () => ({ threadId: 'topic', chatId: 'chat', sessionId: 'host', backend: 'codex', cwd: '/test', summary: '' }),
+  getSession: async () => ({ threadId: 'topic', chatId: 'chat', sessionId: 'host', backend: 'codex-appserver', cwd: '/test', summary: '' }),
   patchSession: async () => undefined,
   upsertSession: async () => undefined,
 }));

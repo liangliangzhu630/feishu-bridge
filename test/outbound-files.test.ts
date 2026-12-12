@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, realpath, rm, symlink, unlink, writeFile, truncate, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rename, rm, symlink, unlink, writeFile, truncate, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -208,11 +208,14 @@ describe('click-to-get local files', () => {
     expect(send).toHaveBeenCalledWith(evt.chatId, expect.objectContaining({ markdown: expect.stringContaining('无权') }), expect.anything());
   });
 
-  it('does not follow a symlink outside the workspace; full mode still allows an explicit outside file', async () => {
-    const outside = join(root, 'private.txt');
+  it('blocks file links through a directory link outside the workspace and permits explicit outside files in full mode', async () => {
+    const outsideDir = join(root, 'outside');
+    const outside = join(outsideDir, 'private.txt');
+    await mkdir(outsideDir);
     await writeFile(outside, 'private');
-    await symlink(outside, join(cwd, 'link.txt'));
-    expect(values((await service.prepare('[file](link.txt)', context)).links)).toHaveLength(0);
+    // Junctions exercise realpath on Windows without requiring symlink privileges.
+    await symlink(outsideDir, join(cwd, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+    expect(values((await service.prepare('[file](link/private.txt)', context)).links)).toHaveLength(0);
     expect(values((await service.prepare(`[file](${outside})`, { ...context, mode: 'full' })).links)).toHaveLength(1);
     const payload = values((await service.prepare(`[file](${outside})`, { ...context, mode: 'full' })).links)[0]!;
     await service.deliver(channel, evt, payload, allow); // permissions narrowed since creation
@@ -230,12 +233,16 @@ describe('click-to-get local files', () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
-  it('rejects a file swapped to a symlink after the card was created', async () => {
-    const payload = values((await prepare()).links)[0]!;
-    const outside = join(root, 'secret.xlsx');
-    await writeFile(outside, 'secret');
-    await unlink(join(cwd, '测试 报告.xlsx'));
-    await symlink(outside, join(cwd, '测试 报告.xlsx'));
+  it('rejects a file whose parent was swapped to an outside directory link after creating the card', async () => {
+    const outputDir = join(cwd, 'output');
+    const outsideDir = join(root, 'outside');
+    await mkdir(outputDir);
+    await mkdir(outsideDir);
+    await writeFile(join(outputDir, 'report.xlsx'), 'report');
+    await writeFile(join(outsideDir, 'report.xlsx'), 'secret');
+    const payload = values((await service.prepare('[file](output/report.xlsx)', context)).links)[0]!;
+    await rename(outputDir, join(cwd, 'old-output'));
+    await symlink(outsideDir, outputDir, process.platform === 'win32' ? 'junction' : 'dir');
     await service.deliver(channel, evt, payload, allow);
     expect(upload).not.toHaveBeenCalled();
   });

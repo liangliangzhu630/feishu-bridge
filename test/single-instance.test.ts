@@ -15,6 +15,7 @@ function spawnSleeper(ms = 8_000): ChildProcess {
 }
 
 function waitExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((r) => child.once('exit', () => r()));
 }
 
@@ -110,16 +111,12 @@ describe('acquireSingleInstanceLock 协议逻辑', () => {
     },
   );
 
-  it('pid 复用：POSIX 接管晚启动的进程，Windows 缺少启动时间时保守拒绝', async () => {
+  it('pid 复用：接管进程启动时间晚于锁记录的残留锁', async () => {
     const child = spawnSleeper();
     try {
       // 记录声称三天前就启动了，而这个 pid 的进程刚出生 → 必是复用 pid 的无关进程
       writeFileSync(file, rec(child.pid!, 'app_a', Date.now() - 3 * 86_400_000));
-      if (process.platform === 'win32') {
-        expect(() => acquireSingleInstanceLock('app_a', file)).toThrow(BridgeAlreadyRunningError);
-      } else {
-        expect(() => acquireSingleInstanceLock('app_a', file)()).not.toThrow();
-      }
+      expect(() => acquireSingleInstanceLock('app_a', file)()).not.toThrow();
     } finally {
       child.kill('SIGKILL');
       await waitExit(child);
@@ -159,7 +156,7 @@ describe('acquireSingleInstanceLock 协议逻辑', () => {
 // ── 真并发：多进程同时抢同一把锁（F4 的 TOCTOU 路径）────────────────
 
 /**
- * 把 single-instance 及其两个依赖转译成 CJS 落到 node_modules/.cache 下（在
+ * 把 single-instance 及其依赖转译成 CJS 落到 node_modules/.cache 下（在
  * 项目树内，子进程 require('cross-spawn') 才解析得到），4 个真实 node 进程经
  * go 文件对齐后同时抢同一把锁——断言恰一个 ACQUIRED，其余全部被
  * BridgeAlreadyRunningError 拒绝。
@@ -200,10 +197,13 @@ describe('并发多进程抢锁', () => {
       writeFileSync(join(harnessDir, outName), out);
     };
     compile('src/config/paths.ts', 'paths.cjs');
-    compile('src/platform/spawn.ts', 'spawn.cjs');
+    compile('src/platform/cli-locate.ts', 'cli-locate.cjs');
+    compile('src/platform/spawn.ts', 'spawn.cjs', { './cli-locate': './cli-locate.cjs' });
+    compile('src/platform/process-identity.ts', 'process-identity.cjs', { './spawn': './spawn.cjs' });
     compile('src/core/single-instance.ts', 'single-instance.cjs', {
       '../config/paths': './paths.cjs',
       '../platform/spawn': './spawn.cjs',
+      '../platform/process-identity': './process-identity.cjs',
     });
     writeFileSync(join(harnessDir, 'driver.cjs'), DRIVER);
   });

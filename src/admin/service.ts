@@ -5,7 +5,7 @@ import { readState as readPersonalState } from '../personal-tasks/store';
 import type { Action as PersonalAction } from '../personal-tasks/types';
 import type { VoiceAction, VoiceView } from '../voice/types';
 import { readFile, rm } from 'node:fs/promises';
-import { loadBots, setActiveBots, removeBot } from '../config/bots';
+import { activeBots, loadBots, setActiveBots, removeBot } from '../config/bots';
 import { botPaths, botDir } from '../config/paths';
 import { removeSecret } from '../config/keystore';
 import {
@@ -55,6 +55,7 @@ import {
 } from '../agent';
 import type { BackendDepState, BackendProbe, PermissionMode } from '../agent/types';
 import { log, readRecentLogs } from '../core/logger';
+import { isRecordedProcessAliveAsync } from '../platform/process-identity';
 import { getServiceAdapter } from '../service/adapter';
 import {
   checkUpdate as checkUpdateImpl,
@@ -479,6 +480,15 @@ export interface AdminServiceDeps {
 export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
   const botModelCache = new Map<string, { key: string; expiresAt: number; result: Promise<string | undefined> }>();
 
+  // Serialize console writes that share the registry and keystore. Each write
+  // sees the previous write's changes and can validate them before committing.
+  let botWrites: Promise<unknown> = Promise.resolve();
+  function writeBotState<T>(write: () => Promise<T>): Promise<T> {
+    const result = botWrites.then(write);
+    botWrites = result.catch(() => undefined);
+    return result;
+  }
+
   async function projectsWithCounts(botId: string): Promise<AdminProject[]> {
     const files = botPaths(botId);
     const projects = await listProjectsIn(files.projectsFile);
@@ -503,7 +513,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       mode: effectiveMode(p),
       guestMode: effectiveGuestMode(p),
       network: p.network ?? false,
-      backend: p.backend ?? defaultBackend,
+      backend: p.backend ? catalogById(p.backend)?.id ?? DEFAULT_BACKEND_ID : defaultBackend,
       allowedUsersCount: p.allowedUsers?.length ?? 0,
       sessionCount: p.chatId ? (countByChat.get(p.chatId) ?? 0) : 0,
       createdAt: p.createdAt,
@@ -516,8 +526,9 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
   async function lockFileRunState(botId: string): Promise<BotLiveStatus> {
     try {
       const raw = await readFile(botPaths(botId).processesFile, 'utf8');
-      const rec = JSON.parse(raw) as { pid?: number; startedAt?: number };
-      if (typeof rec.pid === 'number' && isAlive(rec.pid)) {
+      const rec = JSON.parse(raw) as { appId?: string; pid?: number; startedAt?: number };
+      if ((rec.appId === undefined || rec.appId === botId) &&
+          typeof rec.pid === 'number' && await isRecordedProcessAliveAsync(rec.pid, rec.startedAt)) {
         return { running: true, pid: rec.pid, startedAt: rec.startedAt };
       }
     } catch {
@@ -558,10 +569,8 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       listSessionsIn(files.sessionsFile).catch(() => []),
     ]);
     const config = savedConfig ?? {};
-    const configuredBackend = config.preferences?.defaultProjectBackend;
-    const backend = typeof configuredBackend === 'string' && configuredBackend
-      ? configuredBackend
-      : await effectiveDefaultBackend().catch(() => DEFAULT_BACKEND_ID);
+    const configuredBackend = catalogById(config.preferences?.defaultProjectBackend)?.id;
+    const backend = configuredBackend ?? await effectiveDefaultBackend().catch(() => DEFAULT_BACKEND_ID);
     return {
       defaultAgentName: catalogById(backend)?.displayName ?? backend,
       modelName: await botModelName(botId, backend, sessions).catch(() => undefined),
@@ -593,26 +602,23 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
     },
     async listBots(): Promise<AdminBot[]> {
       const reg = await loadBots();
-      const configured = reg.bots.some((b) => b.active !== undefined);
-      const out: AdminBot[] = [];
-      for (const b of reg.bots) {
-        const [run, preferences] = await Promise.all([runState(b.appId), botListPreferences(b.appId)]);
-        out.push({
+      const active = new Set(activeBots(reg).map(bot => bot.appId));
+      return Promise.all(reg.bots.map(async (b) => {
+        const [preferences, run] = await Promise.all([botListPreferences(b.appId), runState(b.appId)]);
+        return {
           name: b.name,
           appId: b.appId,
           tenant: b.tenant,
           botName: b.botName,
-          // 与 config/bots.activeBots 同语义：从未配置过活跃集 → 回退 current。
-          active: configured ? b.active === true : reg.current === b.appId,
+          active: active.has(b.appId),
           current: reg.current === b.appId,
           running: run.running,
           pid: run.pid,
           startedAt: run.startedAt,
           connection: run.connection,
           ...preferences,
-        });
-      }
-      return out;
+        };
+      }));
     },
 
     listProjects(botId: string): Promise<AdminProject[]> {
@@ -791,12 +797,23 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       }
       // ② 入库：「探活→keystore→config→bots.json」，扫码人 open_id 落成 owner+admin。
       //    明文 client_secret 只此一次喂进去，绝不回显——done payload 永不含它。
-      const r = await registerBotFromCredentials({
-        appId: creds.clientId,
-        defaultProjectBackend: opts.defaultProjectBackend,
-        appSecret: creds.clientSecret,
-        tenant: creds.tenant,
-        ownerOpenId,
+      const r = await writeBotState(async () => {
+        const result = await registerBotFromCredentials({
+          appId: creds.clientId,
+          defaultProjectBackend: opts.defaultProjectBackend,
+          appSecret: creds.clientSecret,
+          tenant: creds.tenant,
+          ownerOpenId,
+        });
+        if (result.ok) {
+          // 注册成功后即时启动。启动失败写日志，保留已保存的凭据和注册表。
+          try {
+            await deps.postRegister?.(result.appId);
+          } catch (err) {
+            log.fail('admin', err, { phase: 'post-register', appId: result.appId });
+          }
+        }
+        return result;
       });
       if (!r.ok) {
         // 写盘 / 探活失败 → 据 register-bot 的 code 映射（invalid_input 理论不该出现，
@@ -804,13 +821,6 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
         const code: QrRegisterFailure['code'] =
           r.code === 'credential_rejected' ? 'credential_rejected' : r.code === 'persist_failed' ? 'persist_failed' : 'unknown';
         return { ok: false, code, reason: r.reason };
-      }
-      // 注册成功：通知当前 daemon 即时启动新 bot。进程启动失败不回滚凭据和注册表；
-      // 由运行时记录错误，诊断页仍能显示已成功创建的应用。
-      try {
-        await deps.postRegister?.(r.appId);
-      } catch (err) {
-        log.fail('admin', err, { phase: 'post-register', appId: r.appId });
       }
       return {
         ok: true,
@@ -946,51 +956,47 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       return { ...host, backends };
     },
 
-    async setBotEnabled(appId: string, enabled: boolean): Promise<BotMutationResult> {
-      const reg = await loadBots();
-      if (!reg.bots.some((b) => b.appId === appId)) {
-        return { ok: false, reason: `机器人「${appId}」不存在。` };
-      }
-      // 活跃集是多选 active 字段：基于当前激活集增/删该 bot 后整集重写（setActiveBots
-      // 会给每个 bot 盖 explicit active 布尔，从此「已配置」）。
-      const current = new Set(
-        reg.bots.some((b) => b.active !== undefined)
-          ? reg.bots.filter((b) => b.active === true).map((b) => b.appId)
-          : reg.current
-            ? [reg.current]
-            : [],
-      );
-      if (enabled) current.add(appId);
-      else current.delete(appId);
-      await setActiveBots([...current]);
-      return { ok: true };
+    setBotEnabled(appId: string, enabled: boolean): Promise<BotMutationResult> {
+      return writeBotState(async () => {
+        const reg = await loadBots();
+        if (!reg.bots.some((b) => b.appId === appId)) {
+          return { ok: false, reason: `机器人「${appId}」不存在。` };
+        }
+        const current = new Set(activeBots(reg).map(bot => bot.appId));
+        if (enabled) current.add(appId);
+        else current.delete(appId);
+        await setActiveBots([...current]);
+        return { ok: true };
+      });
     },
 
-    async deleteBot(appId: string): Promise<BotMutationResult> {
-      const reg = await loadBots();
-      const target = reg.bots.find((b) => b.appId === appId);
-      if (!target) return { ok: false, reason: `机器人「${appId}」不存在。` };
-      // 保护①：唯一 bot 不许删（删完控制台空了、无从恢复，得引导重新 init）。
-      if (reg.bots.length <= 1) {
-        return { ok: false, reason: '这是当前唯一的机器人，不能删除——删完控制台就空了。先用 `bot init` 添加另一个再删。' };
-      }
-      // 保护②：带运行中会话（bridge 在跑 + 有话题记录）的 bot 不许删——会打断正在跑的
-      // codex 会话、留下孤儿 app-server。先 `bot use` 退活跃集 + 重启让进程退出再删。
-      const run = await runState(appId);
-      if (run.running) {
-        const sessions = await listSessionsIn(botPaths(appId).sessionsFile).catch(() => []);
-        if (sessions.length > 0) {
-          return {
-            ok: false,
-            reason: `机器人「${target.name}」正在运行且有 ${sessions.length} 个活跃会话，不能删除（会打断进行中的对话）。先在「多机器人」里关掉它并重启 daemon，等进程退出后再删。`,
-          };
+    deleteBot(appId: string): Promise<BotMutationResult> {
+      return writeBotState(async () => {
+        const reg = await loadBots();
+        const target = reg.bots.find((b) => b.appId === appId);
+        if (!target) return { ok: false, reason: `机器人「${appId}」不存在。` };
+        // 保护①：唯一 bot 不许删（删完控制台空了、无从恢复，得引导重新 init）。
+        if (reg.bots.length <= 1) {
+          return { ok: false, reason: '这是当前唯一的机器人，不能删除——删完控制台就空了。先用 `bot init` 添加另一个再删。' };
         }
-      }
-      // 注册表 + keystore 密钥 + 状态目录（projects/sessions/config），与 `bot rm` 同语义。
-      await removeBot(appId);
-      await removeSecret(secretKeyForApp(appId)).catch(() => undefined);
-      await rm(botDir(appId), { recursive: true, force: true }).catch(() => undefined);
-      return { ok: true };
+        // 保护②：带运行中会话（bridge 在跑 + 有话题记录）的 bot 不许删——会打断正在跑的
+        // codex 会话、留下孤儿 app-server。先 `bot use` 退活跃集 + 重启让进程退出再删。
+        const run = await runState(appId);
+        if (run.running) {
+          const sessions = await listSessionsIn(botPaths(appId).sessionsFile).catch(() => []);
+          if (sessions.length > 0) {
+            return {
+              ok: false,
+              reason: `机器人「${target.name}」正在运行且有 ${sessions.length} 个活跃会话，不能删除（会打断进行中的对话）。先在「多机器人」里关掉它并重启 daemon，等进程退出后再删。`,
+            };
+          }
+        }
+        // 注册表 + keystore 密钥 + 状态目录（projects/sessions/config），与 `bot rm` 同语义。
+        await removeBot(appId);
+        await removeSecret(secretKeyForApp(appId)).catch(() => undefined);
+        await rm(botDir(appId), { recursive: true, force: true }).catch(() => undefined);
+        return { ok: true };
+      });
     },
   };
 }
@@ -1109,13 +1115,4 @@ export function createReadonlyAdminService(deps: Pick<AdminServiceDeps, 'startDa
   // 只读预览能做的宿主级写操作只有「启动」和「更新」（没启动只读，但这俩是为了让用户能
   // 起 / 升级 daemon）；readonlyPreview 闸挡掉扫码注册等其余写。
   return createAdminService({ startDaemon: deps.startDaemon, applyUpdate: deps.applyUpdate, readonlyPreview: true });
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }

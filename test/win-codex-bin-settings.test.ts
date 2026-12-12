@@ -1,5 +1,5 @@
 import type { SpawnOptions } from 'node:child_process';
-import { closeSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +17,6 @@ import { installWinStartup, restartWinStartup, runWinRelaunch } from '../src/ser
 // Additional settings transitions supplement the unchanged before/after
 // regression in win-codex-bin.test.ts. All process/OS effects remain mocked.
 const alive = new Set<number>();
-const handles = new Set<number>();
 const launched: NodeJS.ProcessEnv[] = [];
 let nextPid = 800_000;
 let originalBin: string;
@@ -36,9 +35,6 @@ beforeEach(() => {
   });
   boundary.spawn.mockImplementation((_exe: string, _args: string[], options: SpawnOptions) => {
     launched.push({ ...options.env });
-    if (Array.isArray(options.stdio)) {
-      for (const fd of options.stdio) if (typeof fd === 'number') handles.add(fd);
-    }
     const pid = ++nextPid;
     alive.add(pid);
     return { pid, unref: vi.fn() };
@@ -51,10 +47,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const fd of handles) {
-    try { closeSync(fd); } catch { /* already closed */ }
-  }
-  handles.clear();
   boundary.spawn.mockReset();
   boundary.spawnSync.mockReset();
   vi.restoreAllMocks();

@@ -200,6 +200,19 @@ describe('AdminService · setBotEnabled（活跃集 enabled 落盘）', () => {
     expect((await loadBots()).bots.find((b) => b.appId === BOT_B)!.active).toBe(true);
   });
 
+  it('preserves changes when two robots are disabled concurrently', async () => {
+    const svc = createAdminService();
+    const results = await Promise.allSettled([
+      svc.setBotEnabled(BOT_A, false),
+      svc.setBotEnabled(BOT_B, false),
+    ]);
+    expect(results).toEqual([
+      { status: 'fulfilled', value: { ok: true } },
+      { status: 'fulfilled', value: { ok: true } },
+    ]);
+    expect((await loadBots()).bots.map((bot) => bot.active)).toEqual([false, false]);
+  });
+
   it('不存在的 bot → { ok:false, reason }', async () => {
     const svc = createAdminService();
     const r = await svc.setBotEnabled('cli_nope', true);
@@ -209,6 +222,13 @@ describe('AdminService · setBotEnabled（活跃集 enabled 落盘）', () => {
 });
 
 describe('AdminService · deleteBot（删除 + 保护分支）', () => {
+  it('retains one robot when both deletion requests arrive concurrently', async () => {
+    const svc = createAdminService();
+    const results = await Promise.all([svc.deleteBot(BOT_A), svc.deleteBot(BOT_B)]);
+    expect(results).toMatchObject([{ ok: true }, { ok: false, reason: expect.stringContaining('唯一') }]);
+    expect((await loadBots()).bots.map(bot => bot.appId)).toEqual([BOT_B]);
+  });
+
   it('唯一 bot 拒删（给清晰提示），注册表/密钥/目录都不动', async () => {
     await saveBots({ version: 1, current: BOT_A, bots: [{ name: 'alpha', appId: BOT_A, tenant: 'feishu', createdAt: 1, active: true }] });
     await setSecret(secretKeyForApp(BOT_A), 'secret-A');

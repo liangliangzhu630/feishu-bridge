@@ -686,6 +686,7 @@ export function createOrchestrator(
   /** Lazily-constructed backends by id — one instance per backend for the whole
    * bridge (mirrors the old single-instance shape; codex stays the default). */
   const backends = new Map<string, AgentBackend>();
+  const configuredDefaultBackend = () => catalogById(cfg.preferences?.defaultProjectBackend)?.id;
   function backendFor(id?: string): AgentBackend {
     // 指向已移除后端（如历史 claude-*）的旧项目配置回退到默认 codex，避免 createBackend
     // 抛「未知后端」让该群消息处理崩。
@@ -945,7 +946,7 @@ export function createOrchestrator(
     if (!text) return;
 
     try {
-      const backend = cfg.preferences?.defaultProjectBackend;
+      const backend = configuredDefaultBackend();
       const project = await ensureChatProject(msg.chatId, () => joinExistingGroup(channel, {
         name: `私聊-${msg.chatId}`,
         chatId: msg.chatId,
@@ -1016,7 +1017,7 @@ export function createOrchestrator(
 
     // 新群自动绑定项目：拉进群后 @我 直接干活，无需手动绑定
     if (!project && msg.mentionedBot) {
-      const backend = cfg.preferences?.defaultProjectBackend;
+      const backend = configuredDefaultBackend();
       const mode = bindModeFor(backend);
       if (!isAdmin(cfg, msg.senderId) || mode === 'full') {
         await channel.send(msg.chatId, { markdown: '请管理员先在私聊中绑定此群并选择项目权限。' }, { replyTo: msg.messageId })
@@ -1580,20 +1581,21 @@ export function createOrchestrator(
         let thread = resolved;
         let titleJobKey: string | undefined;
         const neverSeen = !thread;
-        let model = prior?.model;
-        let effort = prior?.effort;
+        const savedSession = catalogById(prior?.backend) ? prior : undefined;
+        let model = savedSession?.model;
+        let effort = savedSession?.effort;
         // Match new-topic initialization for single-session groups. Older flat
         // sessions may also lack these fields; bind the next ordinary turn to
         // explicit defaults so the card describes what we actually request.
         if (!thread || (flat && !goal && !model)) {
-          const be = backendFor(prior?.backend ?? project?.backend);
+          const be = backendFor(savedSession?.backend ?? project?.backend);
           const defaults = pickDefault(await listModels(be), {
             model: project?.defaultModel,
             effort: project?.defaultEffort,
           });
           model ??= defaults.model;
           effort ??= defaults.effort;
-          if (prior) await patchSession(sessionKey, { model, effort });
+          if (savedSession) await patchSession(sessionKey, { model, effort });
         }
         // codex's history is EMPTY when the session is brand-new (neverSeen) OR a
         // resume failed and we fell back to a new thread (recreated) — both want
@@ -1602,7 +1604,7 @@ export function createOrchestrator(
         if (!thread) {
           // Unknown session (created before this bridge, or store lost): treat as
           // a fresh session bound to the resolved cwd, on the project's backend.
-          const cwd = project?.cwd ?? fallbackCwd;
+          const cwd = project?.cwd ?? prior?.cwd ?? fallbackCwd;
           const be = backendFor(project?.backend);
           thread = await be.startThread({ cwd, model, effort, mode: perm.mode, network: perm.network, autoCompact: perm.autoCompact });
           trackSession(sessionKey, thread);
@@ -1630,7 +1632,7 @@ export function createOrchestrator(
         } else if (recreated) {
           // resume 失败后创建的是一个全新的 HOST 会话；它属于升级后的新会话，
           // 应独立登记标题任务（旧 sessionId 的 ledger/标题绝不复用）。
-          const be = backendFor(prior?.backend ?? project?.backend);
+          const be = backendFor(savedSession?.backend ?? project?.backend);
           const cwd = project?.cwd ?? prior?.cwd ?? fallbackCwd;
           titleJobKey = await registerSessionTitle(be, thread.sessionId, cwd, titleSource);
           // Full replacement drops the old session's titleJobKey even if title
@@ -1652,7 +1654,7 @@ export function createOrchestrator(
           // `/clear` 先创建一个没有首条提问的 waiting_source job；只有它能在
           // 此处被补源。手动 `/resume` 没有 ledger row，attach 返回 false，因而
           // 不会给导入/历史会话自动改名。
-          const be = backendFor(prior?.backend ?? project?.backend);
+          const be = backendFor(savedSession?.backend ?? project?.backend);
           const expected = sessionTitleJobKey(be.id, thread.sessionId);
           if (prior?.titleJobKey === expected) {
             await attachSessionTitleSource(be.id, thread.sessionId, titleSource);
@@ -1756,7 +1758,9 @@ export function createOrchestrator(
       log.info('agent', 'dead-thread-evict', { threadId });
     }
     const rec = await getSession(threadId);
-    if (!rec) return { thread: undefined, recreated: false };
+    // A retired backend's session ID belongs to that backend. The next turn
+    // starts a fresh session using the project's current backend and defaults.
+    if (!rec || !catalogById(rec.backend)) return { thread: undefined, recreated: false };
     // Route by the RECORD's backend — the backend that created the session (old
     // v1 records read back as the codex default). A project switching backends
     // later must not strand existing sessions on the wrong runtime; the project
@@ -1974,7 +1978,8 @@ export function createOrchestrator(
         // claude 项目的 /model 卡绝不能列 codex 模型——选中即经 patchSession
         // 持久化，重启 resume 会把 codex model id 喂给 claude CLI，会话坏死。
         const [rec, project] = await Promise.all([getSession(sessionKey), getProjectByChatId(msg.chatId)]);
-        const be = backendFor(rec?.backend ?? project?.backend);
+        const savedSession = catalogById(rec?.backend) ? rec : undefined;
+        const be = backendFor(savedSession?.backend ?? project?.backend);
         const models = await listModels(be);
         // Seed the /model card's "current" from the project default (when this
         // topic has no session record yet) so a fresh topic shows what it WILL
@@ -1982,14 +1987,14 @@ export function createOrchestrator(
         const def = pickDefault(models, { model: project?.defaultModel, effort: project?.defaultEffort });
         // 记录里跨后端污染的 model id（旧版未路由的 /model 卡写入）不在本后端
         // 列表里——回落默认，别把坏值当 select 初值渲染。
-        const recModel = rec?.model && models.some((m) => m.id === rec.model) ? rec.model : undefined;
+        const recModel = savedSession?.model && models.some((m) => m.id === savedSession.model) ? savedSession.model : undefined;
         const state: ModelCardState = {
           chatId: msg.chatId,
           threadId: sessionKey,
           requesterOpenId: msg.senderId,
           models,
           model: recModel ?? def.model,
-          effort: rec?.effort ?? def.effort,
+          effort: savedSession?.effort ?? def.effort,
           backend: be.id,
           createdAt: Date.now(),
         };
@@ -2170,15 +2175,16 @@ export function createOrchestrator(
         const [rec, project] = await Promise.all([getSession(sessionKey), getProjectByChatId(msg.chatId)]);
         // Route by the session's backend (fall back to the project's) — a fresh
         // codex thread for a codex session, claude for a claude one.
-        const be = backendFor(rec?.backend ?? project?.backend);
+        const savedSession = catalogById(rec?.backend) ? rec : undefined;
+        const be = backendFor(savedSession?.backend ?? project?.backend);
         const cwd = rec?.cwd ?? project?.cwd ?? fallbackCwd;
         // Carry the session's chosen model/effort into the new thread so /clear
         // resets the CONVERSATION, not the user's model pick. Tier (mode/network/
         // autoCompact) comes from the caller's live perm.
         const fresh = await be.startThread({
           cwd,
-          model: rec?.model,
-          effort: rec?.effort,
+          model: savedSession?.model,
+          effort: savedSession?.effort,
           mode: perm.mode,
           network: perm.network,
           autoCompact: perm.autoCompact,
@@ -2203,8 +2209,8 @@ export function createOrchestrator(
           sessionId: fresh.sessionId,
           backend: be.id,
           titleJobKey,
-          model: rec?.model,
-          effort: rec?.effort,
+          model: savedSession?.model,
+          effort: savedSession?.effort,
           summary: '(新会话)',
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -2966,16 +2972,16 @@ export function createOrchestrator(
       if (dmAdmin(evt.operator?.openId)) freshMenu(evt);
     })
     .on(DM.newProject, ({ evt }) => {
-      if (dmAdmin(evt.operator?.openId)) patch(evt, buildNewProjectFormCard({ backends: backendOptionsFor('full', cfg.preferences?.defaultProjectBackend) }));
+      if (dmAdmin(evt.operator?.openId)) patch(evt, buildNewProjectFormCard({ backends: backendOptionsFor('full', configuredDefaultBackend()) }));
     })
     .on(DM.newProjectSubmit, ({ evt, formValue, value }) => {
       const op = evt.operator?.openId;
       if (!dmAdmin(op)) return;
       const name = String((formValue?.name as string) ?? '').trim();
       const cwdIn = String((formValue?.cwd as string) ?? '').trim();
-      const backend = safeBackendId(formValue) ?? cfg.preferences?.defaultProjectBackend;
+      const backend = safeBackendId(formValue) ?? configuredDefaultBackend();
       const kind: 'multi' | 'single' = value.kind === 'single' ? 'single' : 'multi';
-      const backends = backendOptionsFor('full', cfg.preferences?.defaultProjectBackend);
+      const backends = backendOptionsFor('full', configuredDefaultBackend());
       // A submitted form locks its card_id (its buttons — retry/返回 on an error
       // re-render — stop firing, and an in-place update no-ops). So the result
       // goes to a *fresh* card; the submitted form stays above as a 留痕. Detach
@@ -3012,11 +3018,11 @@ export function createOrchestrator(
       const name = String((formValue?.name as string) ?? '').trim();
       const cwdIn = String((formValue?.cwd as string) ?? '').trim();
       const chatId = typeof value.chatId === 'string' ? value.chatId : '';
-      const backend = safeBackendId(formValue) ?? cfg.preferences?.defaultProjectBackend;
+      const backend = safeBackendId(formValue) ?? configuredDefaultBackend();
       const kind: 'multi' | 'single' = value.kind === 'single' ? 'single' : 'multi';
       // 列「全后端」（full 档过滤面 = 已下载的都列，含 claude 系）。默认仍是 codex（列表
       // 首项），绑定后按所选后端定档：codex→qa（外部群安全默认）、claude→full（见 bindModeFor）。
-      const backends = backendOptionsFor('full', cfg.preferences?.defaultProjectBackend);
+      const backends = backendOptionsFor('full', configuredDefaultBackend());
       // Same fresh-card pattern as DM.newProjectSubmit: a submitted form locks
       // its card_id, so the result goes to a new card while the form stays above
       // as a 留痕. Detached so the click acks immediately (join is slow).
@@ -5407,7 +5413,7 @@ export function createOrchestrator(
       log.info('agent', alive ? 'comment-instr-changed-evict' : 'dead-thread-evict', { sessionKey });
     }
     const rec = await getSession(sessionKey);
-    if (rec) {
+    if (rec && catalogById(rec.backend)) {
       try {
         // Same record-backend routing as resolveThread (doc sessions persist too).
         const resumed = await backendFor(rec.backend).resumeThread({
@@ -5481,7 +5487,7 @@ export function createOrchestrator(
       await sendManagedCard(
         channel,
         op,
-        buildJoinGroupFormCard({ chatId: evt.chatId, name, backends: backendOptionsFor('full', cfg.preferences?.defaultProjectBackend) }),
+        buildJoinGroupFormCard({ chatId: evt.chatId, name, backends: backendOptionsFor('full', configuredDefaultBackend()) }),
         undefined,
         false,
         'open_id',
@@ -5633,7 +5639,7 @@ export function createOrchestrator(
     try {
       switch (evt.eventKey) {
         case DM.newProject:
-          await sendDm(buildNewProjectFormCard({ backends: backendOptionsFor('full', cfg.preferences?.defaultProjectBackend) }));
+          await sendDm(buildNewProjectFormCard({ backends: backendOptionsFor('full', configuredDefaultBackend()) }));
           break;
         case DM.projects:
           await sendDm(await renderProjectList());

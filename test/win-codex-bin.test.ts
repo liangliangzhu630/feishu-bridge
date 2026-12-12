@@ -1,5 +1,5 @@
 import type { SpawnOptions } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,15 +20,15 @@ vi.mock('../src/config/paths', () => ({
   paths: { get appDir() { return boundary.appDir; } },
 }));
 
-import { installWinStartup, restartWinStartup, runWinRelaunch } from '../src/service/win-startup';
+import { installWinStartup, restartWinStartup, runWinRelaunch, statusWinStartup, uninstallWinStartup } from '../src/service/win-startup';
 
 // Only OS registration, process creation and liveness are mocked. The install,
 // restart, serialized request, atomic claim and startNow environment merge all
 // use production code and real files in an isolated directory on every OS.
 const alive = new Set<number>();
-const openDescriptors = new Set<number>();
 const daemonEnvs: NodeJS.ProcessEnv[] = [];
 let installed = false;
+let taskkillDenied = false;
 let nextPid = 900_100;
 let selectedBin: string;
 
@@ -38,6 +38,7 @@ beforeEach(() => {
   mkdirSync(join(boundary.appDir, 'selected Codex'));
   writeFileSync(selectedBin, 'test executable selection; never executed');
   installed = false;
+  taskkillDenied = false;
   alive.clear();
   daemonEnvs.length = 0;
   boundary.spawn.mockReset();
@@ -58,11 +59,6 @@ beforeEach(() => {
     expect(executable).toBe(process.execPath);
     expect(args.at(-1)).toBe('run');
     daemonEnvs.push({ ...options.env });
-    // startNow opens log handles for the child. No OS child takes ownership in
-    // this test, so close those handles during teardown (also on Windows).
-    if (Array.isArray(options.stdio)) {
-      for (const fd of options.stdio) if (typeof fd === 'number') openDescriptors.add(fd);
-    }
     const pid = ++nextPid;
     alive.add(pid);
     return { pid, unref: vi.fn() };
@@ -76,6 +72,7 @@ beforeEach(() => {
       else if (args[0] === 'delete') installed = false;
       else throw new Error(`Unexpected registry operation: ${args[0]}`);
     } else if (executable === 'taskkill') {
+      if (taskkillDenied) return { status: 1, stdout: '', stderr: 'Access is denied.' };
       const pid = Number(args[args.indexOf('/pid') + 1]);
       alive.delete(pid);
     } else if (executable !== 'schtasks') {
@@ -86,10 +83,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const fd of openDescriptors) {
-    try { closeSync(fd); } catch { /* production may already have closed it */ }
-  }
-  openDescriptors.clear();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(boundary.appDir, { recursive: true, force: true });
@@ -103,6 +96,18 @@ async function installWithSelectedCodex(): Promise<number> {
   expect(alive.has(installedPid)).toBe(true);
   return installedPid;
 }
+
+it('keeps reporting the running service when Windows refuses to stop it', async () => {
+  const pid = await installWithSelectedCodex();
+  taskkillDenied = true;
+
+  await expect(uninstallWinStartup()).rejects.toThrow('Access is denied.');
+  expect(statusWinStartup()).toMatchObject({ running: true, pid: String(pid) });
+
+  taskkillDenied = false;
+  await uninstallWinStartup();
+  expect(statusWinStartup()).toMatchObject({ running: false });
+});
 
 describe('Windows installed CODEX_BIN survives restarts', () => {
   it('restores the installed executable when restarting a dead daemon from a clean terminal', async () => {
@@ -138,6 +143,7 @@ describe('Windows installed CODEX_BIN survives restarts', () => {
     expect(existsSync(`${requestPath}.claim.${process.pid}`)).toBe(false);
     expect(daemonEnvs).toHaveLength(2);
     expect(daemonEnvs[1]?.USERPROFILE).toBe(join(boundary.appDir, 'original-profile'));
+    expect(daemonEnvs[1]?.FEISHU_BRIDGE_DATA_DIR).toBe(boundary.appDir);
     expect(daemonEnvs[1]?.CODEX_BIN).toBe(selectedBin);
   });
 });

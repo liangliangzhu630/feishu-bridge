@@ -32,8 +32,8 @@ export function personalRunner(
         throw new Error('Bridge 的默认工作目录不可用，任务保留在队列。请检查启动目录或 FEISHU_CODEX_CWD。');
       }
       const configured = defaultBackend();
-      const preferred = typeof configured === 'string' ? configured.trim() : '';
-      const candidates = preferred ? [preferred] : PERSONAL_TASK_BACKENDS.map(b => b.id);
+      const preferred = typeof configured === 'string' ? catalogById(configured.trim()) : undefined;
+      const candidates = preferred ? [preferred.id] : PERSONAL_TASK_BACKENDS.map(b => b.id);
       for (const id of candidates) {
         signal.throwIfAborted();
         try {
@@ -47,8 +47,7 @@ export function personalRunner(
         return { cwd, backend: id };
       }
       if (preferred) {
-        const name = catalogById(preferred)?.displayName ?? preferred;
-        throw new Error(`该机器人的默认 Agent「${name}」不可用，任务保留在队列等待。`);
+        throw new Error(`该机器人的默认 Agent「${preferred.displayName}」不可用，任务保留在队列等待。`);
       }
       throw new Error('本机尚无可用的 Codex、Claude 或 Harness。任务保留在队列，检测到可用 Agent 后自动继续。');
     },

@@ -1,8 +1,9 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { paths } from '../config/paths';
+import { isPidAlive, isRecordedProcessAlive, readProcessStartMs } from '../platform/process-identity';
 import { mergeProcessEnv } from '../platform/spawn';
 import {
   normalizeServiceCodexBin,
@@ -78,6 +79,7 @@ export function buildLauncherCmd(options: ServiceDefinitionOptions = {}): string
     '"%SystemRoot%\\System32\\chcp.com" 65001 >nul',
     'if errorlevel 1 exit /b %errorlevel%',
     `set "PATH=${literal(options.envPath ?? process.env.PATH ?? '')}"`,
+    `set "FEISHU_BRIDGE_DATA_DIR=${literal(paths.appDir)}"`,
     ...(codexBin === undefined ? [] : [`set "CODEX_BIN=${literal(codexBin ?? '')}"`]),
     `set "${SERVICE_ENV_FLAG}=1"`,
     `"${literal(process.execPath)}" "${literal(options.cliBinPath ?? resolveCliBinPath())}" run >> "${literal(options.stdoutPath ?? serviceStdoutPath())}" 2>> "${literal(options.stderrPath ?? serviceStderrPath())}"`,
@@ -132,20 +134,27 @@ function restartCodexBin(appDir: string = paths.appDir): string | null | undefin
 function startNow(opts: StartOptions = {}): void {
   const dir = opts.appDir ?? paths.appDir;
   const codexBin = opts.codexBin === undefined ? restartCodexBin(dir) : opts.codexBin;
-  const out = openSync(join(dir, 'service.log'), 'a');
-  const err = openSync(join(dir, 'service.err.log'), 'a');
-  const overrides: NodeJS.ProcessEnv = { [SERVICE_ENV_FLAG]: '1' };
+  const overrides: NodeJS.ProcessEnv = { [SERVICE_ENV_FLAG]: '1', FEISHU_BRIDGE_DATA_DIR: dir };
   if (opts.envPath) overrides.PATH = opts.envPath;
   if (opts.userProfile) overrides.USERPROFILE = opts.userProfile;
   // An own undefined entry tells mergeProcessEnv to remove all case variants,
   // so a managed clear cannot inherit a foreign CODEX_BIN from WMI/taskeng.
   if (codexBin !== undefined) overrides.CODEX_BIN = codexBin ?? undefined;
-  const child = spawn(process.execPath, [resolveCliBinPath(), 'run'], {
-    detached: true,
-    windowsHide: true,
-    stdio: ['ignore', out, err],
-    env: mergeProcessEnv(process.env, overrides),
-  });
+  const out = openSync(join(dir, 'service.log'), 'a');
+  let err: number | undefined;
+  let child: ChildProcess;
+  try {
+    err = openSync(join(dir, 'service.err.log'), 'a');
+    child = spawn(process.execPath, [resolveCliBinPath(), 'run'], {
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', out, err],
+      env: mergeProcessEnv(process.env, overrides),
+    });
+  } finally {
+    closeSync(out);
+    if (err !== undefined) closeSync(err);
+  }
   // Eager-claim service.pid so status/liveness works before the child's own
   // recordServicePid() lands — BUT only when no LIVE process already owns it. If a
   // live daemon holds service.pid (a duplicate / racing start that is about to lose
@@ -159,14 +168,7 @@ function startNow(opts: StartOptions = {}): void {
   // process's own paths.appDir when the relauncher ran under a foreign profile).
   if (child.pid) {
     const pidPath = join(dir, 'service.pid');
-    let cur: number | null = null;
-    try {
-      const n = Number.parseInt(readFileSync(pidPath, 'utf8').trim(), 10);
-      cur = Number.isFinite(n) ? n : null;
-    } catch {
-      cur = null;
-    }
-    if (cur === null || !pidAlive(cur)) writeFileSync(pidPath, String(child.pid), 'utf8');
+    if (readLiveWinServicePid(pidPath) === null) writeFileSync(pidPath, String(child.pid), 'utf8');
   }
   child.unref();
 }
@@ -240,8 +242,8 @@ export async function restartWinStartup(): Promise<ServiceStatus> {
   }
   await ensureLogFiles();
   const codexBin = restartCodexBin();
-  const oldPid = readServicePid();
-  if (oldPid === null || !pidAlive(oldPid)) {
+  const oldPid = readLiveWinServicePid();
+  if (oldPid === null) {
     // Nothing alive to displace (foreground/first run) — start inline; no kill
     // tree to escape, so the caller doing startNow() is safe here.
     startNow({ codexBin });
@@ -250,6 +252,7 @@ export async function restartWinStartup(): Promise<ServiceStatus> {
   const reqPath = relaunchRequestFile();
   writeRelaunchRequest({
     oldPid,
+    oldStartedAt: readProcessStartMs(oldPid),
     envPath: process.env.PATH ?? '',
     userProfile: process.env.USERPROFILE ?? '',
     codexBin,
@@ -274,6 +277,8 @@ export async function restartWinStartup(): Promise<ServiceStatus> {
 interface RelaunchRequest {
   /** PID of the daemon to kill before starting the replacement. */
   oldPid: number;
+  /** Exact Windows process creation time, when it could be queried. */
+  oldStartedAt?: number;
   /** Daemon-side PATH, carried forward because the WmiPrvSE/taskeng-parented
    *  child's env may lack the interactive user PATH (node/npm/codex resolution). */
   envPath: string;
@@ -319,7 +324,7 @@ function claimRelaunchRequest(reqPath: string): RelaunchRequest | null {
   }
   try {
     const r = JSON.parse(readFileSync(claim, 'utf8')) as Partial<RelaunchRequest>;
-    if (typeof r.oldPid === 'number' && Number.isFinite(r.oldPid)) {
+    if (typeof r.oldPid === 'number' && Number.isSafeInteger(r.oldPid) && r.oldPid > 0) {
       if (r.codexBin !== undefined && r.codexBin !== null && typeof r.codexBin !== 'string') {
         throw new TypeError('Invalid CODEX_BIN in relaunch request');
       }
@@ -328,6 +333,7 @@ function claimRelaunchRequest(reqPath: string): RelaunchRequest | null {
       }
       return {
         oldPid: r.oldPid,
+        oldStartedAt: typeof r.oldStartedAt === 'number' && Number.isFinite(r.oldStartedAt) ? r.oldStartedAt : undefined,
         envPath: typeof r.envPath === 'string' ? r.envPath : '',
         userProfile: typeof r.userProfile === 'string' ? r.userProfile : '',
         codexBin: normalizeServiceCodexBin(r.codexBin),
@@ -477,6 +483,7 @@ export interface WinRelaunchDeps {
   claimRequest?: (reqPath: string) => RelaunchRequest | null;
   clearRequest?: (reqPath: string) => void;
   pidAlive?: (pid: number) => boolean;
+  processStartMs?: (pid: number) => number | undefined;
   /** Tree-kill the old daemon (default `taskkill /T /F`); returns exit + stderr for the trail. */
   taskkill?: (pid: number) => { status: number | null; stderr: string };
   start?: (opts: { appDir: string; envPath: string; userProfile: string; codexBin?: string | null }) => void;
@@ -516,7 +523,8 @@ export async function runWinRelaunch(deps: WinRelaunchDeps = {}): Promise<void> 
   const appDir = dirname(reqPath);
   const claim = deps.claimRequest ?? claimRelaunchRequest;
   const clearClaim = deps.clearRequest ?? clearRelaunchClaim;
-  const alive = deps.pidAlive ?? pidAlive;
+  const alive = deps.pidAlive ?? isPidAlive;
+  const startTime = deps.processStartMs ?? readProcessStartMs;
   const kill = deps.taskkill ?? defaultTaskkill;
   const start = deps.start ?? startNow;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -545,16 +553,27 @@ export async function runWinRelaunch(deps: WinRelaunchDeps = {}): Promise<void> 
   try {
     logLine(`start oldPid=${req.oldPid} self=${process.pid}`);
 
-    if (alive(req.oldPid)) {
+    const oldProcessRunning = (): boolean | undefined => {
+      if (!alive(req.oldPid)) return false;
+      if (req.oldStartedAt === undefined) return true;
+      const actualStart = startTime(req.oldPid);
+      return actualStart === undefined ? undefined : actualStart === req.oldStartedAt;
+    };
+    const wasRunning = oldProcessRunning();
+    if (wasRunning === undefined) {
+      logLine(`ABORT: could not verify identity of oldPid=${req.oldPid}`);
+      return;
+    }
+    if (wasRunning) {
       const r = kill(req.oldPid);
       logLine(`taskkill oldPid=${req.oldPid} exit=${r.status ?? '?'} ${r.stderr.trim()}`.trim());
     }
 
     const deadline = now() + graceMs;
-    while (now() < deadline && alive(req.oldPid)) {
+    while (now() < deadline && oldProcessRunning() !== false) {
       await sleep(pollMs);
     }
-    if (alive(req.oldPid)) {
+    if (oldProcessRunning() !== false) {
       logLine(
         `ABORT: oldPid=${req.oldPid} still alive after ${graceMs}ms (elevated / access denied?); not starting new to avoid double instance`,
       );
@@ -588,24 +607,22 @@ export async function runWinRelaunch(deps: WinRelaunchDeps = {}): Promise<void> 
 
 export function statusWinStartup(): ServiceStatus {
   const installed = isInstalled();
-  const pid = readServicePid();
-  const running = pid !== null && pidAlive(pid);
+  const pid = readLiveWinServicePid();
   return {
     platformName: 'Windows 登录自启（HKCU Run，免管理员）',
     installed,
-    running,
+    running: pid !== null,
     servicePath: `${RUN_KEY_PATH}\\${RUN_KEY_NAME}`,
     stdoutPath: serviceStdoutPath(),
     stderrPath: serviceStderrPath(),
-    pid: running && pid !== null ? String(pid) : undefined,
+    pid: pid !== null ? String(pid) : undefined,
     raw: '',
   };
 }
 
 /** Sync run-state check (used by the `daemonRunning` fast path). */
 export function winStartupRunning(): boolean {
-  const pid = readServicePid();
-  return pid !== null && pidAlive(pid);
+  return readLiveWinServicePid() !== null;
 }
 
 /**
@@ -644,34 +661,38 @@ function isInstalled(): boolean {
   return r.status === 0;
 }
 
-function readServicePid(): number | null {
+function readServicePid(file: string = servicePidFile()): number | null {
   try {
-    const pid = Number.parseInt(readFileSync(servicePidFile(), 'utf8').trim(), 10);
-    return Number.isFinite(pid) ? pid : null;
+    const value = readFileSync(file, 'utf8').trim();
+    if (!/^\d+$/.test(value)) return null;
+    const pid = Number(value);
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
   } catch {
     return null;
   }
 }
 
-function pidAlive(pid: number): boolean {
+/** service.pid stores only a PID. Its write time bounds the launch time. */
+export function readLiveWinServicePid(file: string = servicePidFile()): number | null {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: the process exists but we may not signal it → still alive.
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
+    const recordedAt = statSync(file).mtimeMs;
+    const pid = readServicePid(file);
+    return pid !== null && isRecordedProcessAlive(pid, recordedAt) ? pid : null;
+  } catch {
+    return null;
   }
 }
 
-/** Tree-kill the running service bridge (and its codex children), if any. Used
- * by uninstall (stop). A non-zero taskkill (e.g. Access Denied on an elevated
- * daemon) used to be swallowed by `stdio:'ignore'` — a prime source of "stopped
- * in the UI but still running"; now it lands in service.err.log. */
+/** Stop the service tree and retain its PID record if Windows refuses the stop. */
 function killService(): void {
-  const pid = readServicePid();
-  if (pid === null || !pidAlive(pid)) return;
+  const pid = readLiveWinServicePid();
+  if (pid === null) return;
   const r = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
   if (r.status !== 0) {
-    appendServiceErr('kill', `taskkill pid=${pid} exit=${r.status ?? '?'} ${(r.stderr || '').toString().trim()}`);
+    const detail = (r.stderr || r.stdout || r.error?.message || '').trim();
+    appendServiceErr('kill', `taskkill pid=${pid} exit=${r.status ?? '?'} ${detail}`);
+    if (readLiveWinServicePid() === pid) {
+      throw new Error(`无法停止 Bridge 服务（PID ${pid}）${detail ? `：${detail}` : ''}`);
+    }
   }
 }

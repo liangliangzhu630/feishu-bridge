@@ -1,4 +1,4 @@
-import request from './request'
+import request, { type BridgeRequestConfig } from './request'
 import type {
   LoginRequest,
   Session,
@@ -51,8 +51,8 @@ export async function exportLogs(): Promise<string> {
 }
 
 /** 获取全部机器人列表 */
-export async function listBots(): Promise<AdminBot[]> {
-  const res = await request.get('/state')
+export async function listBots(options?: Pick<BridgeRequestConfig, 'signal' | 'silent'>): Promise<AdminBot[]> {
+  const res = await request.get('/state', options)
   return (res.data as { bots: AdminBot[] }).bots
 }
 

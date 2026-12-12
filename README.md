@@ -12,14 +12,14 @@
 
 🌐 **官网：<https://vonvon.bot>**
 
-> 把飞书 / Lark 桥接到本机的 [Codex](https://github.com/openai/codex)、[Claude Code](https://www.anthropic.com/claude-code)、DeepSeek Harness 或 Cursor CLI。在群里 @ 机器人，或由管理员发起私聊任务，结果通过流式 Markdown 卡片返回。
+> 把飞书 / Lark 桥接到本机的 [Codex](https://github.com/openai/codex)、[Claude Code](https://www.anthropic.com/claude-code) 或 DeepSeek Harness。在群里 @ 机器人，或由管理员发起私聊任务，结果通过流式 Markdown 卡片返回。
 >
 > 每个项目绑定一个工作目录。多话题群按话题划分会话，单会话群和管理员私聊各使用一条连续会话。
 
 > 🎀 **想先看它在飞书里长啥样、能干嘛？** 看这篇图文介绍 👉 [《让 Codex 当你飞书里的同事》](https://my.feishu.cn/docx/AFKNdf4QaooL5OxSR8bc5H7vn7b)
 
 ```
-飞书群聊 / 私聊 ──长连接──▶ Bridge ──▶ Codex / Claude / DeepSeek Harness / Cursor CLI
+飞书群聊 / 私聊 ──长连接──▶ Bridge ──▶ Codex / Claude / DeepSeek Harness
        ▲                     │
        └── 流式 Markdown 卡片 ◀┘
 ```
@@ -71,7 +71,6 @@ feishu-codex-bridge web
 | **Codex**（`codex-appserver`） | 支持独立 CLI、包管理器安装的 CLI、Windows 桌面版导出的 CLI 和 macOS Codex.app 自带的 CLI。自定义位置可设置 `CODEX_BIN`。 | 支持目标、引导补充、上下文压缩和历史会话恢复。 |
 | **Claude Code**（`claude-agent`） | 可复用本机原生或包管理器安装的 Claude Code，也可通过 `CLAUDE_BIN` 指定入口。Bridge 需要 Claude Agent SDK，可在控制台下载。未找到本机 CLI 时使用 SDK 自带版本。 | 支持历史会话恢复、上下文压缩和 `/goal`。运行中补充的消息排到下一轮。 |
 | **DeepSeek Harness**（`dsh-acp`） | 支持独立 `dsh` 和 Windows、macOS 桌面版附带的 CLI。Windows 自定义安装目录可从应用注册信息查找，也可设置 `DSH_BIN`。 | 使用 ACP 接收文本任务，可传本地文件路径。项目使用「完全访问」。 |
-| **Cursor CLI**（`cursor-acp`） | 支持旧版 `cursor-agent` 和新版 Grok Build 的 `grok`。安装并登录后可通过 `PATH` 或常用安装目录自动发现，也可设置 `CURSOR_AGENT_BIN` 指定入口。 | 使用 ACP 在项目目录运行文本任务，支持流式回复和取消。CLI 提供会话加载能力时可续用已保存的话题会话。项目使用「完全访问」。 |
 
 Bridge 优先使用指定入口，然后查找 `PATH` 和常见的用户安装目录，包括 npm、pnpm、WinGet 和 Homebrew 的命令目录。自定义安装可给上表对应的环境变量填写可执行文件的完整路径。Windows 支持 `.exe`、`.cmd`、`.bat` 和符合系统执行策略的 `.ps1` 入口。Agent 安装在 WSL 内时，在同一个 WSL 发行版中运行 Bridge。
 
@@ -164,7 +163,7 @@ Bridge 的本地状态位于 `~/.feishu-codex-bridge/`，包括机器人注册�
 | --- | --- |
 | **Codex** | macOS 和原生 Windows 可用只读、读写和完全访问。Linux / WSL 上的 Bridge 会拒绝启动配置为只读或读写的 Codex 任务。 |
 | **Claude Code** | 原生 Windows 仅支持完全访问。macOS、Linux / WSL 的只读和读写依赖 Claude SDK 的操作系统沙箱。沙箱无法启动时任务会失败。Claude 在沙箱档仍可能读取项目目录外的文件。 |
-| **DeepSeek Harness、Cursor CLI** | 仅支持完全访问。 |
+| **DeepSeek Harness** | 仅支持完全访问。 |
 
 通过网页或终端扫码新建的机器人，默认仅扫码的所有者可调用 Agent。所有者可私聊机器人打开「菜单 → 项目列表 → 设置 → 响应白名单」授权本项目成员。名单成员需要在该群 @ 机器人才能发起任务。清空名单后，该项目恢复仅所有者可用。此前创建的机器人继续按原有授权配置运行。
 
